@@ -1,0 +1,27 @@
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/pdf_editor"
+    secret_key: str = "dev-secret-change-me"
+    storage: Literal["local", "r2"] = "local"
+    local_storage_dir: Path = Path("./data/storage")
+    r2_endpoint: str | None = None
+    r2_bucket: str | None = None
+    r2_access_key: str | None = None
+    r2_secret_key: str | None = None
+    pdf_workers: int = 2  # 0 = run in-process (tests)
+    work_dir: Path = Path("./data/work")
+    doc_ttl_hours: int = 24
+    cookie_secure: bool = True
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
