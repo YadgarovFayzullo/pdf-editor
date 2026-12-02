@@ -3,9 +3,11 @@ import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from starlette.datastructures import UploadFile
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
@@ -13,8 +15,8 @@ from app.auth import current_user, get_app_settings
 from app.config import Settings
 from app.db import get_db
 from app.models import Document, Operation, Organization, User
-from app.pdf.tasks import task_inspect, task_layout, task_render
-from app.pdf.types import PdfError
+from app.pdf.tasks import task_apply, task_export, task_inspect, task_layout, task_render
+from app.pdf.types import EditError, PdfError, SpanEdit, SpanInfo
 from app.storage import Storage, get_storage
 from app.workers import PdfWorkers
 
@@ -239,7 +241,7 @@ async def page_layout_json(
     doc = get_owned_document(doc_id, user, db)
     _check_page(doc, n)
     path = await asyncio.to_thread(local_original, doc, storage, settings)
-    ops = [p for _, p in active_ops(db, doc)]
+    ops = active_ops(db, doc)
     return await workers.run(doc.id, task_layout, doc.id, str(path), ops, n)
 
 
@@ -260,7 +262,141 @@ async def page_image(
     if not 0.1 <= scale <= 4:
         raise HTTPException(422, "scale must be within 0.1..4")
     path = await asyncio.to_thread(local_original, doc, storage, settings)
-    ops = [p for _, p in active_ops(db, doc)]
+    ops = active_ops(db, doc)
     data = await workers.run(doc.id, task_render, doc.id, str(path), ops, n, scale)
     cache = "private, max-age=86400" if v == doc.revision else "no-store"
     return Response(data, media_type="image/webp", headers={"Cache-Control": cache})
+
+
+class SpanIn(BaseModel):
+    """Спан от клиента (форма как в layout): типы проверяются, больше ему не доверяем."""
+
+    model_config = ConfigDict(extra="ignore", allow_inf_nan=False)
+
+    id: str = Field(max_length=64)
+    bbox: tuple[float, float, float, float]
+    origin: tuple[float, float]
+    text: str = Field(max_length=10_000)
+    font: str = Field(max_length=200)
+    size: float = Field(gt=0, le=1000)
+    color: int = Field(ge=0, le=0xFFFFFF)
+    flags: int = Field(ge=0, le=0xFFFF)
+    readable: bool
+    horizontal: bool
+
+
+class EditIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    page: int
+    span: SpanIn
+    new_text: str = Field(max_length=1000)
+
+
+def _lock_document(db: Session, doc_id: str) -> Document:
+    # FOR UPDATE на Postgres; SQLite его игнорирует (там запись и так сериализована)
+    return db.execute(
+        select(Document).where(Document.id == doc_id).with_for_update()
+    ).scalar_one()
+
+
+@router.post("/{doc_id}/edits")
+async def create_edit(
+    doc_id: str,
+    body: EditIn,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
+    settings: Settings = Depends(get_app_settings),
+    workers: PdfWorkers = Depends(get_pdf_workers),
+) -> dict:
+    get_owned_document(doc_id, user, db)
+    doc = _lock_document(db, doc_id)
+    try:
+        _check_page(doc, body.page)
+        path = await asyncio.to_thread(local_original, doc, storage, settings)
+        ops = active_ops(db, doc)
+        edit = SpanEdit.from_span(body.page, SpanInfo(**body.span.model_dump()), body.new_text)
+        try:
+            res = await workers.run(doc.id, task_apply, doc.id, str(path), ops, edit.to_dict())
+        except EditError as e:
+            raise HTTPException(422, {"code": e.code})
+        db.execute(
+            delete(Operation).where(Operation.document_id == doc.id, Operation.undone.is_(True))
+        )
+        seq = max((s for s, _ in ops), default=0) + 1
+        db.add(Operation(document_id=doc.id, seq=seq, payload=edit.to_dict(), undone=False))
+        doc.revision += 1
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    return {"revision": doc.revision, "font_replaced": res["font_replaced"], "scale": res["scale"]}
+
+
+def _history_state(db: Session, doc: Document) -> dict:
+    flags = set(db.scalars(select(Operation.undone).where(Operation.document_id == doc.id)).all())
+    return {"revision": doc.revision, "can_undo": False in flags, "can_redo": True in flags}
+
+
+@router.post("/{doc_id}/undo")
+def undo(doc_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    get_owned_document(doc_id, user, db)
+    doc = _lock_document(db, doc_id)
+    op = db.scalars(
+        select(Operation)
+        .where(Operation.document_id == doc.id, Operation.undone.is_(False))
+        .order_by(Operation.seq.desc())
+        .limit(1)
+    ).first()
+    if op is None:
+        db.rollback()
+        raise HTTPException(409, {"code": "nothing_to_undo"})
+    op.undone = True
+    doc.revision += 1
+    db.commit()
+    return _history_state(db, doc)
+
+
+@router.post("/{doc_id}/redo")
+def redo(doc_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    get_owned_document(doc_id, user, db)
+    doc = _lock_document(db, doc_id)
+    op = db.scalars(
+        select(Operation)
+        .where(Operation.document_id == doc.id, Operation.undone.is_(True))
+        .order_by(Operation.seq)
+        .limit(1)
+    ).first()
+    if op is None:
+        db.rollback()
+        raise HTTPException(409, {"code": "nothing_to_redo"})
+    op.undone = False
+    doc.revision += 1
+    db.commit()
+    return _history_state(db, doc)
+
+
+def _download_headers(filename: str) -> dict:
+    stem = filename[:-4] if filename.lower().endswith(".pdf") else filename
+    utf8 = quote(f"{stem}-edited.pdf", safe="")  # percent-encoding: CR/LF/кавычки не пройдут
+    return {
+        "Content-Disposition": f"attachment; filename=\"edited.pdf\"; filename*=UTF-8''{utf8}",
+        "Cache-Control": "no-store",
+    }
+
+
+@router.get("/{doc_id}/download")
+async def download(
+    doc_id: str,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
+    settings: Settings = Depends(get_app_settings),
+    workers: PdfWorkers = Depends(get_pdf_workers),
+) -> Response:
+    doc = get_owned_document(doc_id, user, db)
+    path = await asyncio.to_thread(local_original, doc, storage, settings)
+    ops = active_ops(db, doc)
+    data = await workers.run(doc.id, task_export, doc.id, str(path), ops)
+    return Response(data, media_type="application/pdf", headers=_download_headers(doc.filename))
