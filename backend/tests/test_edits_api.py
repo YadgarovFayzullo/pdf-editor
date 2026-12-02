@@ -138,3 +138,88 @@ def test_foreign_document_404(other_user_client, doc_id, method, path):
                      "horizontal": True},
         }
     assert getattr(other_user_client, method)(path.format(id=doc_id), **kw).status_code == 404
+
+
+def _ops_count(db, doc_id):
+    from sqlalchemy import func, select
+
+    from app.models import Operation
+
+    return db.scalar(select(func.count()).select_from(Operation).where(Operation.document_id == doc_id))
+
+
+def test_stale_revision_conflict_409_no_op_inserted(user_client, doc_id, db, monkeypatch):
+    from app.api import documents as mod
+    from app.models import Document
+
+    span = span_by_text(user_client, doc_id, 0, "от 01.03.2026")
+    real = mod.task_apply
+
+    def apply_then_concurrent_bump(*a):
+        res = real(*a)
+        # параллельный запрос успел сменить ревизию между чтением и записью
+        from sqlalchemy import update
+
+        db.execute(update(Document).where(Document.id == doc_id).values(revision=Document.revision + 1))
+        db.commit()
+        return res
+
+    monkeypatch.setattr(mod, "task_apply", apply_then_concurrent_bump)
+    r = edit(user_client, doc_id, span, "от 05.03.2026")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "conflict"
+    assert _ops_count(db, doc_id) == 0
+    assert user_client.get(f"/documents/{doc_id}").json()["revision"] == 1  # только чужая правка
+
+
+def test_undo_conflict_409(user_client, doc_id, db, monkeypatch):
+    from app.api import documents as mod
+    from app.models import Document
+
+    a = span_by_text(user_client, doc_id, 0, "от 01.03.2026")
+    edit(user_client, doc_id, a, "от 05.03.2026")
+    real = mod._bump_revision
+
+    def bump_after_concurrent(db_, doc_id_, expected):
+        from sqlalchemy import update
+
+        db_.execute(update(Document).where(Document.id == doc_id_).values(revision=Document.revision + 1))
+        real(db_, doc_id_, expected)
+
+    monkeypatch.setattr(mod, "_bump_revision", bump_after_concurrent)
+    r = user_client.post(f"/documents/{doc_id}/undo")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "conflict"
+    monkeypatch.undo()
+    assert user_client.get(f"/documents/{doc_id}").json()["can_undo"] is True
+
+
+def test_unexpected_worker_failure_500_keeps_state(app, db, user_client, doc_id, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.api import documents as mod
+
+    span = span_by_text(user_client, doc_id, 0, "от 01.03.2026")
+
+    def boom(*a):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(mod, "task_apply", boom)
+    with TestClient(app, raise_server_exceptions=False) as c:
+        c.cookies.update(user_client.cookies)
+        r = edit(c, doc_id, span, "от 05.03.2026")
+    assert r.status_code == 500
+    assert user_client.get(f"/documents/{doc_id}").json()["revision"] == 0
+    assert _ops_count(db, doc_id) == 0
+
+
+def test_page_out_of_range_is_404(user_client, doc_id):
+    span = span_by_text(user_client, doc_id, 0, "от 01.03.2026")
+    assert edit(user_client, doc_id, span, "x", page=5).status_code == 404
+    assert edit(user_client, doc_id, span, "x", page=-1).status_code == 404
+
+
+def test_download_text_equals_layout_text(user_client, doc_id):
+    a = span_by_text(user_client, doc_id, 0, "от 01.03.2026")
+    edit(user_client, doc_id, a, "от 05.03.2026")
+    got = sorted(l for l in downloaded_text(user_client, doc_id).splitlines() if l.strip())
+    want = sorted(s["text"] for s in spans(user_client, doc_id) if s["text"].strip())
+    assert got == want

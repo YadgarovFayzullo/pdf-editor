@@ -1,6 +1,7 @@
 import asyncio
 import os
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -8,7 +9,8 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from starlette.datastructures import UploadFile
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth import current_user, get_app_settings
@@ -55,7 +57,7 @@ def active_ops(db: Session, doc: Document) -> list[tuple[int, dict]]:
     return [(seq, payload) for seq, payload in rows]
 
 
-def local_original(doc: Document, storage: Storage, settings: Settings) -> Path:
+def local_original(doc: Document | DocSnap, storage: Storage, settings: Settings) -> Path:
     path = Path(settings.work_dir) / f"{doc.id}.pdf"
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -65,7 +67,38 @@ def local_original(doc: Document, storage: Storage, settings: Settings) -> Path:
     return path
 
 
-def _check_page(doc: Document, n: int) -> None:
+@dataclass(frozen=True)
+class DocSnap:
+    """Снимок документа и активных операций: читается в потоке, а на event loop
+    отдаётся уже без обращений к сессии (атрибуты ORM-объекта могли бы лениво
+    подгрузиться прямо на loop)."""
+
+    id: str
+    filename: str
+    page_count: int
+    original_key: str
+    revision: int
+    ops: list[tuple[int, dict]]
+
+
+def load_snapshot(doc_id: str, user: User, db: Session) -> DocSnap:
+    """Синхронная: вызывать через asyncio.to_thread (или из sync-хендлера)."""
+    doc = get_owned_document(doc_id, user, db)
+    # revision читаем явным запросом: сессия бывает без expire_on_commit
+    revision = db.execute(
+        select(Document.revision).where(Document.id == doc.id).execution_options(populate_existing=True)
+    ).scalar_one()
+    return DocSnap(
+        id=doc.id,
+        filename=doc.filename,
+        page_count=doc.page_count,
+        original_key=doc.original_key,
+        revision=revision,
+        ops=active_ops(db, doc),
+    )
+
+
+def _check_page(doc, n: int) -> None:
     if not 0 <= n < doc.page_count:
         raise HTTPException(404, "page not found")
 
@@ -116,6 +149,15 @@ def _cap_request_body(request: Request, limit: int) -> None:
     request._receive = counting
 
 
+def _save_new_document(db: Session, doc: Document) -> None:
+    db.add(doc)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+
 @router.post("", status_code=201, openapi_extra=UPLOAD_OPENAPI)
 async def upload(
     request: Request,
@@ -124,7 +166,7 @@ async def upload(
     storage: Storage = Depends(get_storage),
     workers: PdfWorkers = Depends(get_pdf_workers),
 ) -> dict:
-    org = db.get(Organization, user.org_id)
+    org = await asyncio.to_thread(db.get, Organization, user.org_id)
     limit = org.max_file_mb * 1024 * 1024
     # Фреймворк складывает всё multipart-тело во временный файл ещё до нашего кода и
     # не ограничивает его размер, поэтому огромную загрузку отсекаем по Content-Length
@@ -150,27 +192,26 @@ async def upload(
     doc_id = str(uuid.uuid4())
     key = f"docs/{doc_id}/original.pdf"
     await asyncio.to_thread(storage.put, key, info.clean_bytes)
+    filename = safe_filename(file.filename)
     doc = Document(
         id=doc_id,
         owner_id=user.id,
-        filename=safe_filename(file.filename),
+        filename=filename,
         page_count=info.page_count,
         page_kinds=list(info.page_kinds),
         original_key=key,
     )
-    db.add(doc)
     try:
-        db.commit()
+        await asyncio.to_thread(_save_new_document, db, doc)
     except Exception:
-        db.rollback()
         await asyncio.to_thread(storage.delete, key)
         raise
     return {
-        "id": doc.id,
-        "filename": doc.filename,
-        "page_count": doc.page_count,
-        "page_kinds": doc.page_kinds,
-        "revision": doc.revision,
+        "id": doc_id,
+        "filename": filename,
+        "page_count": info.page_count,
+        "page_kinds": list(info.page_kinds),
+        "revision": 0,
     }
 
 
@@ -238,11 +279,10 @@ async def page_layout_json(
     settings: Settings = Depends(get_app_settings),
     workers: PdfWorkers = Depends(get_pdf_workers),
 ) -> dict:
-    doc = get_owned_document(doc_id, user, db)
+    doc = await asyncio.to_thread(load_snapshot, doc_id, user, db)
     _check_page(doc, n)
     path = await asyncio.to_thread(local_original, doc, storage, settings)
-    ops = active_ops(db, doc)
-    return await workers.run(doc.id, task_layout, doc.id, str(path), ops, n)
+    return await workers.run(doc.id, task_layout, doc.id, str(path), doc.ops, n)
 
 
 @router.get("/{doc_id}/pages/{n}/image")
@@ -257,13 +297,12 @@ async def page_image(
     settings: Settings = Depends(get_app_settings),
     workers: PdfWorkers = Depends(get_pdf_workers),
 ) -> Response:
-    doc = get_owned_document(doc_id, user, db)
+    doc = await asyncio.to_thread(load_snapshot, doc_id, user, db)
     _check_page(doc, n)
     if not 0.1 <= scale <= 4:
         raise HTTPException(422, "scale must be within 0.1..4")
     path = await asyncio.to_thread(local_original, doc, storage, settings)
-    ops = active_ops(db, doc)
-    data = await workers.run(doc.id, task_render, doc.id, str(path), ops, n, scale)
+    data = await workers.run(doc.id, task_render, doc.id, str(path), doc.ops, n, scale)
     cache = "private, max-age=86400" if v == doc.revision else "no-store"
     return Response(data, media_type="image/webp", headers={"Cache-Control": cache})
 
@@ -293,11 +332,38 @@ class EditIn(BaseModel):
     new_text: str = Field(max_length=1000)
 
 
-def _lock_document(db: Session, doc_id: str) -> Document:
-    # FOR UPDATE на Postgres; SQLite его игнорирует (там запись и так сериализована)
-    return db.execute(
-        select(Document).where(Document.id == doc_id).with_for_update()
-    ).scalar_one()
+class ConflictError(Exception):
+    """Документ изменился между чтением и записью."""
+
+
+def _bump_revision(db: Session, doc_id: str, expected: int) -> None:
+    """Условное увеличение ревизии: 0 строк — кто-то успел раньше (оптимистичная
+    блокировка вместо долгой блокировки строки на время работы воркера)."""
+    res = db.execute(
+        update(Document)
+        .where(Document.id == doc_id, Document.revision == expected)
+        .values(revision=Document.revision + 1)
+    )
+    if res.rowcount != 1:
+        raise ConflictError
+
+
+def _commit_edit(db: Session, doc: DocSnap, payload: dict) -> int:
+    try:
+        _bump_revision(db, doc.id, doc.revision)
+        db.execute(
+            delete(Operation).where(Operation.document_id == doc.id, Operation.undone.is_(True))
+        )
+        seq = max((s for s, _ in doc.ops), default=0) + 1
+        db.add(Operation(document_id=doc.id, seq=seq, payload=payload, undone=False))
+        db.commit()
+    except (ConflictError, IntegrityError):
+        db.rollback()
+        raise HTTPException(409, {"code": "conflict"})
+    except BaseException:
+        db.rollback()
+        raise
+    return doc.revision + 1
 
 
 @router.post("/{doc_id}/edits")
@@ -310,71 +376,52 @@ async def create_edit(
     settings: Settings = Depends(get_app_settings),
     workers: PdfWorkers = Depends(get_pdf_workers),
 ) -> dict:
-    get_owned_document(doc_id, user, db)
-    doc = _lock_document(db, doc_id)
+    doc = await asyncio.to_thread(load_snapshot, doc_id, user, db)
+    _check_page(doc, body.page)
+    path = await asyncio.to_thread(local_original, doc, storage, settings)
+    edit = SpanEdit.from_span(body.page, SpanInfo(**body.span.model_dump()), body.new_text)
     try:
-        _check_page(doc, body.page)
-        path = await asyncio.to_thread(local_original, doc, storage, settings)
-        ops = active_ops(db, doc)
-        edit = SpanEdit.from_span(body.page, SpanInfo(**body.span.model_dump()), body.new_text)
-        try:
-            res = await workers.run(doc.id, task_apply, doc.id, str(path), ops, edit.to_dict())
-        except EditError as e:
-            raise HTTPException(422, {"code": e.code})
-        db.execute(
-            delete(Operation).where(Operation.document_id == doc.id, Operation.undone.is_(True))
-        )
-        seq = max((s for s, _ in ops), default=0) + 1
-        db.add(Operation(document_id=doc.id, seq=seq, payload=edit.to_dict(), undone=False))
-        doc.revision += 1
+        res = await workers.run(doc.id, task_apply, doc.id, str(path), doc.ops, edit.to_dict())
+    except EditError as e:
+        raise HTTPException(422, {"code": e.code})
+    revision = await asyncio.to_thread(_commit_edit, db, doc, edit.to_dict())
+    return {"revision": revision, "font_replaced": res["font_replaced"], "scale": res["scale"]}
+
+
+def _history_state(db: Session, doc_id: str, revision: int) -> dict:
+    flags = set(db.scalars(select(Operation.undone).where(Operation.document_id == doc_id)).all())
+    return {"revision": revision, "can_undo": False in flags, "can_redo": True in flags}
+
+
+def _toggle(doc_id: str, user: User, db: Session, *, undoing: bool) -> dict:
+    doc = load_snapshot(doc_id, user, db)
+    q = select(Operation).where(Operation.document_id == doc.id, Operation.undone.is_(not undoing))
+    q = q.order_by(Operation.seq.desc() if undoing else Operation.seq).limit(1)
+    op = db.scalars(q.execution_options(populate_existing=True)).first()
+    if op is None:
+        db.rollback()
+        raise HTTPException(409, {"code": "nothing_to_undo" if undoing else "nothing_to_redo"})
+    try:
+        _bump_revision(db, doc.id, doc.revision)
+        op.undone = undoing
         db.commit()
+    except ConflictError:
+        db.rollback()
+        raise HTTPException(409, {"code": "conflict"})
     except BaseException:
         db.rollback()
         raise
-    return {"revision": doc.revision, "font_replaced": res["font_replaced"], "scale": res["scale"]}
-
-
-def _history_state(db: Session, doc: Document) -> dict:
-    flags = set(db.scalars(select(Operation.undone).where(Operation.document_id == doc.id)).all())
-    return {"revision": doc.revision, "can_undo": False in flags, "can_redo": True in flags}
+    return _history_state(db, doc.id, doc.revision + 1)
 
 
 @router.post("/{doc_id}/undo")
 def undo(doc_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
-    get_owned_document(doc_id, user, db)
-    doc = _lock_document(db, doc_id)
-    op = db.scalars(
-        select(Operation)
-        .where(Operation.document_id == doc.id, Operation.undone.is_(False))
-        .order_by(Operation.seq.desc())
-        .limit(1)
-    ).first()
-    if op is None:
-        db.rollback()
-        raise HTTPException(409, {"code": "nothing_to_undo"})
-    op.undone = True
-    doc.revision += 1
-    db.commit()
-    return _history_state(db, doc)
+    return _toggle(doc_id, user, db, undoing=True)
 
 
 @router.post("/{doc_id}/redo")
 def redo(doc_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
-    get_owned_document(doc_id, user, db)
-    doc = _lock_document(db, doc_id)
-    op = db.scalars(
-        select(Operation)
-        .where(Operation.document_id == doc.id, Operation.undone.is_(True))
-        .order_by(Operation.seq)
-        .limit(1)
-    ).first()
-    if op is None:
-        db.rollback()
-        raise HTTPException(409, {"code": "nothing_to_redo"})
-    op.undone = False
-    doc.revision += 1
-    db.commit()
-    return _history_state(db, doc)
+    return _toggle(doc_id, user, db, undoing=False)
 
 
 def _download_headers(filename: str) -> dict:
@@ -395,8 +442,7 @@ async def download(
     settings: Settings = Depends(get_app_settings),
     workers: PdfWorkers = Depends(get_pdf_workers),
 ) -> Response:
-    doc = get_owned_document(doc_id, user, db)
+    doc = await asyncio.to_thread(load_snapshot, doc_id, user, db)
     path = await asyncio.to_thread(local_original, doc, storage, settings)
-    ops = active_ops(db, doc)
-    data = await workers.run(doc.id, task_export, doc.id, str(path), ops)
+    data = await workers.run(doc.id, task_export, doc.id, str(path), doc.ops)
     return Response(data, media_type="application/pdf", headers=_download_headers(doc.filename))
