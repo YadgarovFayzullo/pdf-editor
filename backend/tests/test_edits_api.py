@@ -23,10 +23,26 @@ def span_by_text(c, doc_id, page, text):
     return next(s for s in spans(c, doc_id, page) if s["text"] == text)
 
 
-def edit(c, doc_id, span, new_text, page=0):
+def rev(c, doc_id):
+    return c.get(f"/documents/{doc_id}").json()["revision"]
+
+
+def edit(c, doc_id, span, new_text, page=0, revision=None):
+    revision = rev(c, doc_id) if revision is None else revision
     return c.post(
-        f"/documents/{doc_id}/edits", json={"page": page, "span": span, "new_text": new_text}
+        f"/documents/{doc_id}/edits",
+        json={"page": page, "span": span, "new_text": new_text, "revision": revision},
     )
+
+
+def undo(c, doc_id, revision=None):
+    revision = rev(c, doc_id) if revision is None else revision
+    return c.post(f"/documents/{doc_id}/undo", json={"revision": revision})
+
+
+def redo(c, doc_id, revision=None):
+    revision = rev(c, doc_id) if revision is None else revision
+    return c.post(f"/documents/{doc_id}/redo", json={"revision": revision})
 
 
 def downloaded_text(c, doc_id):
@@ -62,7 +78,7 @@ def test_undo_then_new_edit_drops_redo(user_client, doc_id):
     assert edit(user_client, doc_id, a, "от 05.03.2026").status_code == 200
     b = span_by_text(user_client, doc_id, 0, "Договор № 15")
     assert edit(user_client, doc_id, b, "Договор № 77").status_code == 200
-    u = user_client.post(f"/documents/{doc_id}/undo")
+    u = undo(user_client, doc_id)
     assert u.status_code == 200
     assert u.json() == {"revision": 3, "can_undo": True, "can_redo": True}
     c_span = span_by_text(user_client, doc_id, 0, "Договор № 15")
@@ -70,7 +86,7 @@ def test_undo_then_new_edit_drops_redo(user_client, doc_id):
     assert r.status_code == 200
     d = user_client.get(f"/documents/{doc_id}").json()
     assert d["can_redo"] is False and d["can_undo"] is True
-    rr = user_client.post(f"/documents/{doc_id}/redo")
+    rr = redo(user_client, doc_id)
     assert rr.status_code == 409 and rr.json()["detail"]["code"] == "nothing_to_redo"
     text = downloaded_text(user_client, doc_id)
     assert "от 05.03.2026" in text and "Договор № 99" in text and "Договор № 77" not in text
@@ -81,13 +97,13 @@ def test_undo_then_new_edit_drops_redo(user_client, doc_id):
 
 
 def test_undo_redo_cycle_and_empty(user_client, doc_id):
-    nu = user_client.post(f"/documents/{doc_id}/undo")
+    nu = undo(user_client, doc_id)
     assert nu.status_code == 409 and nu.json()["detail"]["code"] == "nothing_to_undo"
     a = span_by_text(user_client, doc_id, 0, "от 01.03.2026")
     edit(user_client, doc_id, a, "от 05.03.2026")
-    assert user_client.post(f"/documents/{doc_id}/undo").json()["can_redo"] is True
+    assert undo(user_client, doc_id).json()["can_redo"] is True
     assert "от 05.03.2026" not in downloaded_text(user_client, doc_id)
-    r = user_client.post(f"/documents/{doc_id}/redo")
+    r = redo(user_client, doc_id)
     assert r.json() == {"revision": 3, "can_undo": True, "can_redo": False}
     assert "от 05.03.2026" in downloaded_text(user_client, doc_id)
 
@@ -129,10 +145,10 @@ def test_edit_validation(user_client, doc_id):
     ("post", "/documents/{id}/redo"), ("get", "/documents/{id}/download"),
 ])
 def test_foreign_document_404(other_user_client, doc_id, method, path):
-    kw = {}
+    kw = {"json": {"revision": 0}} if method == "post" else {}
     if method == "post" and path.endswith("/edits"):
         kw["json"] = {
-            "page": 0, "new_text": "x",
+            "page": 0, "new_text": "x", "revision": 0,
             "span": {"id": "0-0-0", "bbox": [0, 0, 1, 1], "origin": [0, 1], "text": "x",
                      "font": "F", "size": 1, "color": 0, "flags": 0, "readable": True,
                      "horizontal": True},
@@ -186,7 +202,7 @@ def test_undo_conflict_409(user_client, doc_id, db, monkeypatch):
         real(db_, doc_id_, expected)
 
     monkeypatch.setattr(mod, "_bump_revision", bump_after_concurrent)
-    r = user_client.post(f"/documents/{doc_id}/undo")
+    r = undo(user_client, doc_id)
     assert r.status_code == 409 and r.json()["detail"]["code"] == "conflict"
     monkeypatch.undo()
     assert user_client.get(f"/documents/{doc_id}").json()["can_undo"] is True
@@ -223,3 +239,32 @@ def test_download_text_equals_layout_text(user_client, doc_id):
     got = sorted(l for l in downloaded_text(user_client, doc_id).splitlines() if l.strip())
     want = sorted(s["text"] for s in spans(user_client, doc_id) if s["text"].strip())
     assert got == want
+
+
+def test_edit_with_stale_revision_409_no_op(user_client, doc_id, db):
+    a = span_by_text(user_client, doc_id, 0, "от 01.03.2026")
+    assert edit(user_client, doc_id, a, "от 05.03.2026").status_code == 200
+    # вкладка, видевшая ревизию 0, правит по старой раскладке
+    b = span_by_text(user_client, doc_id, 0, "Договор № 15")
+    r = edit(user_client, doc_id, b, "Договор № 77", revision=0)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "conflict"
+    assert _ops_count(db, doc_id) == 1 and rev(user_client, doc_id) == 1
+
+
+def test_undo_redo_with_stale_revision_409(user_client, doc_id):
+    a = span_by_text(user_client, doc_id, 0, "от 01.03.2026")
+    edit(user_client, doc_id, a, "от 05.03.2026")
+    r = undo(user_client, doc_id, revision=0)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "conflict"
+    assert user_client.get(f"/documents/{doc_id}").json()["can_redo"] is False
+    assert undo(user_client, doc_id).status_code == 200
+    r = redo(user_client, doc_id, revision=1)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "conflict"
+    assert rev(user_client, doc_id) == 2
+
+
+def test_edit_and_undo_require_revision(user_client, doc_id):
+    span = span_by_text(user_client, doc_id, 0, "от 01.03.2026")
+    r = user_client.post(f"/documents/{doc_id}/edits", json={"page": 0, "span": span, "new_text": "x"})
+    assert r.status_code == 422
+    assert user_client.post(f"/documents/{doc_id}/undo").status_code == 422

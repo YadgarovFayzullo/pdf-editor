@@ -337,6 +337,19 @@ class EditIn(BaseModel):
     page: int
     span: SpanIn
     new_text: str = Field(max_length=1000)
+    revision: int  # ревизия, по раскладке которой клиент выбрал фрагмент
+
+
+class HistoryIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revision: int
+
+
+def _check_revision(doc: DocSnap, revision: int) -> None:
+    """Клиент видел другую ревизию (устаревшая вкладка): его bbox — от старой раскладки."""
+    if doc.revision != revision:
+        raise HTTPException(409, {"code": "conflict"})
 
 
 class ConflictError(Exception):
@@ -384,6 +397,7 @@ async def create_edit(
     workers: PdfWorkers = Depends(get_pdf_workers),
 ) -> dict:
     doc = await asyncio.to_thread(load_snapshot, doc_id, user, db)
+    _check_revision(doc, body.revision)
     _check_page(doc, body.page)
     path = await asyncio.to_thread(local_original, doc, storage, settings)
     edit = SpanEdit.from_span(body.page, SpanInfo(**body.span.model_dump()), body.new_text)
@@ -400,8 +414,11 @@ def _history_state(db: Session, doc_id: str, revision: int) -> dict:
     return {"revision": revision, "can_undo": False in flags, "can_redo": True in flags}
 
 
-def _toggle(doc_id: str, user: User, db: Session, *, undoing: bool) -> dict:
+def _toggle(doc_id: str, revision: int, user: User, db: Session, *, undoing: bool) -> dict:
     doc = load_snapshot(doc_id, user, db)
+    if doc.revision != revision:
+        db.rollback()
+        raise HTTPException(409, {"code": "conflict"})
     q = select(Operation).where(Operation.document_id == doc.id, Operation.undone.is_(not undoing))
     q = q.order_by(Operation.seq.desc() if undoing else Operation.seq).limit(1)
     op = db.scalars(q.execution_options(populate_existing=True)).first()
@@ -422,13 +439,17 @@ def _toggle(doc_id: str, user: User, db: Session, *, undoing: bool) -> dict:
 
 
 @router.post("/{doc_id}/undo")
-def undo(doc_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
-    return _toggle(doc_id, user, db, undoing=True)
+def undo(
+    doc_id: str, body: HistoryIn, user: User = Depends(current_user), db: Session = Depends(get_db)
+) -> dict:
+    return _toggle(doc_id, body.revision, user, db, undoing=True)
 
 
 @router.post("/{doc_id}/redo")
-def redo(doc_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
-    return _toggle(doc_id, user, db, undoing=False)
+def redo(
+    doc_id: str, body: HistoryIn, user: User = Depends(current_user), db: Session = Depends(get_db)
+) -> dict:
+    return _toggle(doc_id, body.revision, user, db, undoing=False)
 
 
 def _download_headers(filename: str) -> dict:

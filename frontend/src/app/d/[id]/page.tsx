@@ -30,6 +30,11 @@ export default function EditorPage() {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
   const [docRev, setDocRev] = useState(0);
+  // Последняя известная ревизия для запросов (колбэки не пересоздаются на каждую правку).
+  const docRevRef = useRef(0);
+  useEffect(() => {
+    docRevRef.current = docRev;
+  }, [docRev]);
   // Отмена/повтор не говорят, какая страница изменилась, — перезагружаются все видимые.
   const [globalVersion, setGlobalVersion] = useState(0);
   const [pageVersions, setPageVersions] = useState<Record<number, number>>({});
@@ -75,7 +80,7 @@ export default function EditorPage() {
   const onEdit = useCallback(
     async (page: number, span: SpanInfo, text: string): Promise<string | null> => {
       try {
-        const res = await applyEdit(id, page, span, text);
+        const res = await applyEdit(id, page, span, text, docRevRef.current);
         setDocRev(res.revision);
         setPageVersions((v) => ({ ...v, [page]: res.revision }));
         setHistory({ canUndo: true, canRedo: false });
@@ -95,7 +100,7 @@ export default function EditorPage() {
       historyBusyRef.current = true;
       setHistoryBusy(true);
       try {
-        const res: HistoryState = await (kind === "undo" ? undo(id) : redo(id));
+        const res: HistoryState = await (kind === "undo" ? undo(id, docRevRef.current) : redo(id, docRevRef.current));
         setDocRev(res.revision);
         setGlobalVersion(res.revision);
         setHistory({ canUndo: res.can_undo, canRedo: res.can_redo });

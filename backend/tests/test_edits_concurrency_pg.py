@@ -63,7 +63,7 @@ def test_two_concurrent_edits_no_hang_and_consistent_revision(tmp_path):
 
                 async def one(text):
                     return await c.post(
-                        f"/documents/{doc_id}/edits", json={"page": 0, "span": span, "new_text": text}
+                        f"/documents/{doc_id}/edits", json={"page": 0, "span": span, "new_text": text, "revision": 0}
                     )
 
                 rs = await asyncio.wait_for(

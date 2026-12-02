@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, pageImageUrl, uploadDocument } from "@/lib/api";
+import { ApiError, applyEdit, pageImageUrl, redo, undo, uploadDocument, type SpanInfo } from "@/lib/api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -31,6 +31,30 @@ describe("api", () => {
     await uploadDocument(new File(["x"], "a.pdf"), "secret");
     const init = (fn.mock.calls[0] as unknown as [string, RequestInit])[1];
     expect((init.body as FormData).get("password")).toBe("secret");
+  });
+
+  it("applyEdit, undo и redo отправляют ревизию вкладки", async () => {
+    const fn = stubFetch(200, { revision: 4, font_replaced: false, scale: 1 });
+    const span = { id: "0-0-0" } as SpanInfo;
+    await applyEdit("d1", 0, span, "новый", 3);
+    await undo("d1", 4);
+    await redo("d1", 5);
+    const bodies = (fn.mock.calls as unknown as [string, RequestInit][]).map(([url, init]) => [
+      url,
+      JSON.parse(init.body as string),
+    ]);
+    expect(bodies).toEqual([
+      ["/api/documents/d1/edits", { page: 0, span, new_text: "новый", revision: 3 }],
+      ["/api/documents/d1/undo", { revision: 4 }],
+      ["/api/documents/d1/redo", { revision: 5 }],
+    ]);
+  });
+
+  it("409 conflict на устаревшей ревизии даёт код conflict", async () => {
+    stubFetch(409, { detail: { code: "conflict" } });
+    const err = await undo("d1", 0).catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.code).toBe("conflict");
   });
 
   it("pageImageUrl", () => {

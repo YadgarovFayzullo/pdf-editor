@@ -144,16 +144,19 @@ export async function applyEdit(
   page: number,
   span: SpanInfo,
   newText: string,
+  revision: number,
 ): Promise<EditResult> {
-  return (await request(`/documents/${id}/edits`, json("POST", { page, span, new_text: newText }))).json();
+  const body = { page, span, new_text: newText, revision };
+  return (await request(`/documents/${id}/edits`, json("POST", body))).json();
 }
 
-export async function undo(id: string): Promise<HistoryState> {
-  return (await request(`/documents/${id}/undo`, json("POST"))).json();
+// revision — ревизия, которую видит вкладка: устаревшая получит 409 conflict.
+export async function undo(id: string, revision: number): Promise<HistoryState> {
+  return (await request(`/documents/${id}/undo`, json("POST", { revision }))).json();
 }
 
-export async function redo(id: string): Promise<HistoryState> {
-  return (await request(`/documents/${id}/redo`, json("POST"))).json();
+export async function redo(id: string, revision: number): Promise<HistoryState> {
+  return (await request(`/documents/${id}/redo`, json("POST", { revision }))).json();
 }
 
 export function downloadUrl(id: string): string {
