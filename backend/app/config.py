@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     r2_access_key: str | None = None
     r2_secret_key: str | None = None
     pdf_workers: int = 2  # 0 = run in-process (tests)
+    pdf_task_timeout_seconds: float = 90
     work_dir: Path = Path("./data/work")
     cookie_secure: bool = True
     public_base_url: str = "http://localhost:3000"
