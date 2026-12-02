@@ -10,6 +10,9 @@ class PdfError(Exception):
         super().__init__(message or code)
         self.code: ErrorCode = code
 
+    def __reduce__(self):  # переживает pickle между процессами
+        return (type(self), (self.code, str(self)))
+
 
 @dataclass(frozen=True)
 class InspectResult:
@@ -108,3 +111,6 @@ class EditError(Exception):
     def __init__(self, code: EditErrorCode, message: str | None = None):
         super().__init__(message or code)
         self.code: EditErrorCode = code
+
+    def __reduce__(self):
+        return (type(self), (self.code, str(self)))
