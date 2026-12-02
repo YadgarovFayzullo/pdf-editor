@@ -15,7 +15,7 @@
 - Только электронные PDF; распознанные сканы и пустые страницы не редактируются.
 - Лимиты по умолчанию (поля организации): 50 МБ на файл, 500 страниц.
 - Горизонтальное сжатие нового текста — не ниже 0.85.
-- Файлы и записи удаляются через 24 ч после `last_opened_at`; R2 lifecycle — 2 дня как страховка.
+- Документы автоматически не удаляются (решение владельца 2026-12-02) — только вручную пользователем.
 - Языки нового текста: узбекская латиница (`oʻ gʻ`, U+02BB), узбекская кириллица (`ў қ ғ ҳ`), русский, английский — запасные шрифты обязаны их покрывать.
 - PyMuPDF — только в процессах-воркерах, никогда в потоке веб-сервера.
 - В браузере нет библиотек отрисовки PDF (pdf.js и т. п.); first-load JS страницы редактора ≤ 120 КБ gzip (по выводу `next build`).
@@ -479,7 +479,7 @@ def test_foreign_document_404(other_user_client, doc_id, method, path):   # Revi
 
 ---
 
-### Task 9: Чистка по сроку
+### Task 9: ~~Чистка по сроку~~ ОТМЕНЕНО владельцем — вместо неё только троттлинг записи `last_opened_at`
 
 **Files:**
 - Create: `backend/app/cleanup.py`; Modify: `backend/app/main.py` (lifespan запускает цикл раз в час)
@@ -560,7 +560,7 @@ test("displayFontSize scales", () => expect(displayFontSize(12, 600, 900)).toBe(
 - [ ] **Step 1: Write the e2e test** — поднятые бэкенд (docker-compose postgres + uvicorn) и фронт; сид через `app.cli` создаёт админа с известным паролем (флаг `--password` только при `ENV=test`). Сценарий: вход → загрузка `contract.pdf` (сохраняется генератором из Task 2 в `e2e/fixtures/`) → клик по «от 01.03.2026» → ввод «от 02.03.2026» + Enter → дождаться новой картинки → «Скачать» → в скачанном файле (`pdf-parse` или вызов бэкенд-скрипта) есть «от 02.03.2026». Второй шаг: Ctrl+Z → после скачивания снова «от 01.03.2026».
 - [ ] **Step 2: Run** `npx playwright test` — Expected: PASS.
 - [ ] **Step 3: Собрать оба образа** `docker build -f Dockerfile.backend .` и `-f Dockerfile.frontend .` — Expected: успешная сборка.
-- [ ] **Step 4: Выкладка — только после подтверждения владельца** (нужны его аккаунты): проект Railway `pdf-editor` с сервисами `api`, `web`, `db` (Postgres); закрытый бакет R2 `pdf-editor-files` с lifecycle-правилом 2 дня; переменные `DATABASE_URL`, `SECRET_KEY`, `STORAGE=r2`, `R2_*`, `BACKEND_URL` (внутренний адрес `api`), `PDF_WORKERS=2`. Затем `railway ssh` → `python -m app.cli create-org-admin --org "<офис>"` → ссылка владельцу.
+- [ ] **Step 4: Выкладка — только после подтверждения владельца** (нужны его аккаунты): проект Railway `pdf-editor` с сервисами `api`, `web`, `db` (Postgres); закрытый бакет R2 `pdf-editor-files` (без lifecycle-правила); переменные `DATABASE_URL`, `SECRET_KEY`, `STORAGE=r2`, `R2_*`, `BACKEND_URL` (внутренний адрес `api`), `PDF_WORKERS=2`. Затем `railway ssh` → `python -m app.cli create-org-admin --org "<офис>"` → ссылка владельцу.
 - [ ] **Step 5: Commit** `git commit -m "chore: e2e, Docker, инструкция выкладки"`
 
 ---
