@@ -82,6 +82,12 @@ def _write_fallback(
         tw.write_text(page, morph=(origin, pymupdf.Matrix(scale, 1)))
 
 
+def _restore_links(page: pymupdf.Page, links: list[dict]) -> None:
+    for link in links:
+        link = {k: v for k, v in link.items() if k not in ("xref", "id")}
+        page.insert_link(link)
+
+
 def apply_span_edit(doc: pymupdf.Document, edit: SpanEdit, reg: FontRegistry) -> EditResult:
     """Заменяет текст фрагмента edit на edit.new_text; изменяет doc на месте.
 
@@ -113,16 +119,17 @@ def apply_span_edit(doc: pymupdf.Document, edit: SpanEdit, reg: FontRegistry) ->
 
     x0, y0, x1, y1 = edit.bbox
     dy = (y1 - y0) * _SHRINK_Y
-    page.add_redact_annot(pymupdf.Rect(x0 + _SHRINK_X, y0 + dy, x1 - _SHRINK_X, y1 - dy), fill=False)
+    rect = pymupdf.Rect(x0 + _SHRINK_X, y0 + dy, x1 - _SHRINK_X, y1 - dy)
+    # apply_redactions удаляет все ссылки, задевающие rect, — вернём их после записи
+    links = [link for link in page.get_links() if pymupdf.Rect(link["from"]).intersects(rect)]
+    page.add_redact_annot(rect, fill=False)
     page.apply_redactions(
         images=pymupdf.PDF_REDACT_IMAGE_NONE,
         graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
     )
-    if not text:
-        return EditResult(font_replaced=replaced, scale=scale)
-
-    if plan is not None:
+    if plan is not None and text:
         write_same_font(page, plan, edit.origin, edit.size, edit.color, scale)
-    else:
+    elif text:
         _write_fallback(page, font, text, edit, scale)
+    _restore_links(page, links)
     return EditResult(font_replaced=replaced, scale=scale)

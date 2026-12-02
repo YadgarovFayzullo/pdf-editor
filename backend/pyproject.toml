@@ -5,7 +5,7 @@ requires-python = ">=3.12"
 dependencies = [
   "fastapi",
   "uvicorn[standard]",
-  "pymupdf>=1.24",
+  "pymupdf>=2.2",
   "pillow",
   "sqlalchemy>=2",
   "alembic",

@@ -172,3 +172,19 @@ def test_fallback_not_affected_by_leaked_graphics_state():
     apply_span_edit(doc, SpanEdit.from_span(0, s, "Toshkent ўқ"), REG)
     new = find_span(open_pdf(doc.tobytes()), "Toshkent ўқ")
     assert abs(new.origin[0] - s.origin[0]) < 0.01 and abs(new.size - s.size) < 0.01
+
+
+def test_links_survive_edit():
+    src = open_pdf(contract_pdf())
+    src.new_page()
+    page = src[0]
+    on_span = find_span(src, "от 01.03.2026").bbox
+    page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(on_span), "uri": "https://example.com/a"})
+    page.insert_link({"kind": pymupdf.LINK_GOTO, "from": pymupdf.Rect(72, 300, 200, 320), "page": 1,
+                      "to": pymupdf.Point(0, 0)})
+    doc, _ = edit_span(src.tobytes(), "от 01.03.2026", "от 02.03.2026")
+    links = sorted(doc[0].get_links(), key=lambda l: l["kind"])
+    assert len(links) == 2
+    goto, uri = (links[0], links[1]) if links[0]["kind"] == pymupdf.LINK_GOTO else (links[1], links[0])
+    assert uri["uri"] == "https://example.com/a" and abs(uri["from"] - pymupdf.Rect(on_span)) < 0.5
+    assert goto["page"] == 1 and abs(goto["from"] - pymupdf.Rect(72, 300, 200, 320)) < 0.5
