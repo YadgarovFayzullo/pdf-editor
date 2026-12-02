@@ -3,13 +3,9 @@ FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 WORKDIR /app
 
-COPY backend/pyproject.toml ./
-# зависимости отдельным слоем: ставим по pyproject до копирования кода
-RUN python - <<'PY' > /tmp/req.txt
-import tomllib
-print("\n".join(tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"]))
-PY
-RUN pip install -r /tmp/req.txt
+# зависимости отдельным слоем, строго по lock-файлу (pyproject — для разработки)
+COPY backend/requirements.lock ./
+RUN pip install -r requirements.lock
 
 COPY backend/app ./app
 COPY backend/alembic ./alembic
