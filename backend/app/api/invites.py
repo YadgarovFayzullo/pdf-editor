@@ -5,7 +5,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -38,7 +38,7 @@ def create_invite(
         )
     )
     db.commit()
-    return f"{settings.public_base_url}/invite/{token}"
+    return f"{settings.public_base_url.rstrip('/')}/invite/{token}"
 
 
 def _find(db: Session, token: str) -> Invite | None:
@@ -92,15 +92,25 @@ def accept(
         raise HTTPException(422, "invalid email")
     if db.scalar(select(User.id).where(User.email == email)) is not None:
         raise HTTPException(409, "email already registered")
+    now = datetime.now(timezone.utc)
+    # Атомарный захват: из двух параллельных accept выиграет ровно один.
+    claimed = db.execute(
+        update(Invite)
+        .where(Invite.id == inv.id, Invite.used_at.is_(None), Invite.expires_at > now)
+        .values(used_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    if claimed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(410, "invite is invalid, expired or already used")
     user = User(
         org_id=inv.org_id, email=email, password_hash=hash_password(body.password), role=inv.role
     )
-    inv.used_at = datetime.now(timezone.utc)
     db.add(user)
     try:
-        db.commit()
+        db.commit()  # захват и создание пользователя — одна транзакция
     except IntegrityError:
-        db.rollback()
+        db.rollback()  # откат возвращает приглашение в неиспользованное
         raise HTTPException(409, "email already registered")
     response = Response(status_code=204)
     set_session_cookie(response, user.id, settings)

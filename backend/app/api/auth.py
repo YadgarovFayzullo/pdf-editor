@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -8,6 +8,7 @@ from app.auth import (
     current_user,
     get_app_settings,
     set_session_cookie,
+    DUMMY_HASH,
     verify_password,
 )
 from app.config import Settings
@@ -18,8 +19,8 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 class LoginIn(BaseModel):
-    email: str
-    password: str
+    email: str = Field(max_length=320)
+    password: str = Field(max_length=256)
 
 
 @router.post("/login", status_code=204)
@@ -29,7 +30,9 @@ def login(
     settings: Settings = Depends(get_app_settings),
 ) -> Response:
     user = db.scalar(select(User).where(User.email == body.email.strip().lower()))
-    if user is None or not verify_password(body.password, user.password_hash):
+    # Хеш проверяем всегда (для несуществующего — фиктивный), чтобы время ответа не выдавало наличие email.
+    password_ok = verify_password(body.password, user.password_hash if user else DUMMY_HASH)
+    if user is None or not password_ok:
         raise HTTPException(401, "invalid credentials")
     response = Response(status_code=204)
     set_session_cookie(response, user.id, settings)

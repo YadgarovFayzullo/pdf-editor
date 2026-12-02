@@ -27,6 +27,9 @@ def verify_password(p: str, h: str) -> bool:
         return False
 
 
+DUMMY_HASH = hash_password("dummy-password-for-timing")
+
+
 def as_utc(dt: datetime) -> datetime:
     """SQLite отдаёт naive datetime; считаем их UTC."""
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)

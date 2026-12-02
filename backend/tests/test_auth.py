@@ -34,7 +34,10 @@ def test_session_cookie_flags(client, admin_client):
 
 def test_invite_token_stored_hashed(db, admin_client):
     token = _token(admin_client)
+    import hashlib
+
     assert db.query(Invite).filter_by(token_hash=token).first() is None
+    assert db.query(Invite).order_by(Invite.id.desc()).first().token_hash == hashlib.sha256(token.encode()).hexdigest()
 
 
 def test_invite_single_use(client, admin_client):
@@ -147,3 +150,43 @@ class _Ctx:
 
     def __exit__(self, *a):
         return False
+
+
+def test_accept_race_loses_claim(client, admin_client, db, monkeypatch):
+    from sqlalchemy import update
+
+    from app.api import invites
+
+    token = _token(admin_client)
+    real_find = invites._find
+
+    def find_then_other_accept_wins(db_, tok):
+        inv = real_find(db_, tok)
+        db_.execute(update(Invite).where(Invite.id == inv.id).values(used_at=datetime.now(timezone.utc)))
+        return inv
+
+    monkeypatch.setattr(invites, "_find", find_then_other_accept_wins)
+    r = client.post(f"/invites/{token}/accept", json={"email": "late@x.uz", "password": "secret123"})
+    assert r.status_code == 410
+    assert db.query(User).filter_by(email="late@x.uz").first() is None
+
+
+def test_login_verifies_hash_for_unknown_user(client, monkeypatch):
+    from app.api import auth as auth_api
+
+    calls = []
+    real = auth_api.verify_password
+    monkeypatch.setattr(auth_api, "verify_password", lambda p, h: calls.append(h) or real(p, h))
+    assert client.post("/auth/login", json={"email": "ghost@x.uz", "password": "whatever1"}).status_code == 401
+    assert calls == [auth_api.DUMMY_HASH]
+
+
+def test_login_field_limits_422(client):
+    r = client.post("/auth/login", json={"email": "a@x.uz", "password": "p" * 257})
+    assert r.status_code == 422
+
+
+def test_invite_url_strips_trailing_slash(admin_client, app):
+    app.state.settings.public_base_url = "http://h.example/"
+    url = admin_client.post("/invites", json={"role": "user"}).json()["url"]
+    assert url.startswith("http://h.example/invite/")
