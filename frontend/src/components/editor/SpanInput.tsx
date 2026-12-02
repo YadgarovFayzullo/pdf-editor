@@ -12,6 +12,8 @@ type Props = {
   /** null — успех (поле закроет владелец), строка — ошибка под полем. */
   onSubmit: (text: string) => Promise<string | null>;
   onCancel: () => void;
+  /** Есть несохранённый текст или идёт запрос — панель инструментов ждёт. */
+  onDirty: (dirty: boolean) => void;
 };
 
 // Флаги шрифта PyMuPDF: 2 — курсив, 4 — с засечками, 16 — жирный.
@@ -31,11 +33,21 @@ function fontStyle(span: SpanInfo) {
 
 const PAD_X = 3; // поле чуть шире фрагмента, текст остаётся на своём месте
 
-export function SpanInput({ span, rect, fontSize, onSubmit, onCancel }: Props) {
-  const [value, setValue] = useState(span.readable ? span.text : "");
+export function SpanInput({ span, rect, fontSize, onSubmit, onCancel, onDirty }: Props) {
+  const initial = span.readable ? span.text : "";
+  const [value, setValue] = useState(initial);
   const [busy, setBusy] = useState(false);
+  // Правка принята сервером; поле (заблокированное) ждёт новую картинку страницы.
+  const [committed, setCommitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const ref = useRef<HTMLInputElement>(null);
+  const changed = value !== initial;
+  const dirty = !committed && (busy || changed);
+
+  useEffect(() => {
+    onDirty(dirty);
+    return () => onDirty(false);
+  }, [dirty, onDirty]);
 
   useEffect(() => {
     const el = ref.current;
@@ -46,11 +58,12 @@ export function SpanInput({ span, rect, fontSize, onSubmit, onCancel }: Props) {
 
   async function submit() {
     if (busy) return;
-    if (span.readable && value === span.text) return onCancel();
+    if (!changed) return onCancel();
     setBusy(true);
     setError(null);
     const err = await onSubmit(value);
-    if (err) {
+    if (!err) setCommitted(true);
+    else {
       setError(err);
       setBusy(false);
       requestAnimationFrame(() => ref.current?.focus());
@@ -80,8 +93,10 @@ export function SpanInput({ span, rect, fontSize, onSubmit, onCancel }: Props) {
             if (!busy) onCancel();
           }
         }}
+        // Изменённый текст по потере фокуса не теряем (Alt+Tab за текстом, клик мимо):
+        // отменяет только Esc, применяет Enter.
         onBlur={() => {
-          if (!busy && !error) onCancel();
+          if (!busy && !changed) onCancel();
         }}
         className={`block rounded-[3px] bg-white leading-none shadow-[0_1px_3px_rgba(0,0,0,0.12)] outline-none ring-2 transition-shadow ${
           error ? "ring-red-400/70" : "ring-blue-500/45"

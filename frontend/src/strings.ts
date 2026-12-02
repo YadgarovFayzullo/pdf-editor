@@ -56,6 +56,7 @@ export const S = {
   retry: "Повторить попытку",
   editHint: "Enter — сохранить, Esc — отмена",
   saving: "Сохраняем…",
+  finishEditFirst: "Сначала завершите правку: Enter — применить, Esc — отменить",
 
   networkError: "Нет связи с сервером. Попробуйте ещё раз.",
   unknownError: "Что-то пошло не так. Попробуйте ещё раз.",

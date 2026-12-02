@@ -10,6 +10,10 @@ type Props = {
   canRedo: boolean;
   zoom: Zoom;
   downloadHref: string;
+  /** Идёт правка или отмена/повтор: история и скачивание недоступны. */
+  locked: boolean;
+  /** Подсказка, почему недоступны (если есть). */
+  lockHint?: string;
   onUndo: () => void;
   onRedo: () => void;
   onZoom: (z: Zoom) => void;
@@ -40,11 +44,11 @@ export function Toolbar(p: Props) {
           {p.filename}
         </h1>
         <div className="flex shrink-0 items-center gap-1">
-          <button className={btn} onClick={p.onUndo} disabled={!p.canUndo} title={S.undoHint}>
+          <button className={btn} onClick={p.onUndo} disabled={p.locked || !p.canUndo} title={(p.locked && p.lockHint) || S.undoHint}>
             <Arrow />
             <span className="hidden md:inline">{S.undo}</span>
           </button>
-          <button className={btn} onClick={p.onRedo} disabled={!p.canRedo} title={S.redoHint}>
+          <button className={btn} onClick={p.onRedo} disabled={p.locked || !p.canRedo} title={(p.locked && p.lockHint) || S.redoHint}>
             <Arrow flip />
             <span className="hidden md:inline">{S.redo}</span>
           </button>
@@ -63,13 +67,25 @@ export function Toolbar(p: Props) {
             </button>
           ))}
         </div>
-        <a
-          href={p.downloadHref}
-          download
-          className="inline-flex h-8 shrink-0 items-center rounded-md bg-blue-600 px-3 text-sm font-medium text-white hover:bg-blue-700"
-        >
-          {S.download}
-        </a>
+        {p.locked ? (
+          // Скачивание без ещё не применённой правки молча отдало бы старый файл
+          <a
+            role="link"
+            aria-disabled="true"
+            title={p.lockHint}
+            className="inline-flex h-8 shrink-0 cursor-default items-center rounded-md bg-gray-200 px-3 text-sm font-medium text-gray-400"
+          >
+            {S.download}
+          </a>
+        ) : (
+          <a
+            href={p.downloadHref}
+            download
+            className="inline-flex h-8 shrink-0 items-center rounded-md bg-blue-600 px-3 text-sm font-medium text-white hover:bg-blue-700"
+          >
+            {S.download}
+          </a>
+        )}
       </div>
     </header>
   );

@@ -21,18 +21,37 @@ type Props = {
   initial?: PageLayout;
   disabled: boolean;
   onEdit: (page: number, span: SpanInfo, text: string) => Promise<string | null>;
+  onDirty: (dirty: boolean) => void;
 };
 
 type Shown = { layout: PageLayout; src: string; version: number; displayWidth: number };
 
-function preload(src: string): Promise<void> {
+/** Загрузить картинку в кэш браузера; при отмене (signal) загрузка обрывается. */
+function preload(src: string, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.onload = () => resolve();
-    img.onerror = () => reject(new Error("image"));
+    const abort = () => {
+      img.onload = img.onerror = null;
+      img.src = "";
+      reject(new DOMException("aborted", "AbortError"));
+    };
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    img.onload = () => {
+      signal.removeEventListener("abort", abort);
+      resolve();
+    };
+    img.onerror = () => {
+      signal.removeEventListener("abort", abort);
+      reject(new Error("image"));
+    };
     img.src = src;
   });
 }
+
+// Страница считается «рядом», только если задержалась в зоне: при быстрой прокрутке
+// пролетевшие страницы не грузятся.
+const NEAR_DELAY_MS = 150;
 
 export function PageView(p: Props) {
   const box = useRef<HTMLDivElement>(null);
@@ -44,14 +63,27 @@ export function PageView(p: Props) {
     p.initial ? { version: p.version, layout: p.initial } : null,
   );
   const docRev = useRef(p.docRev);
-  docRev.current = p.docRev;
+  useEffect(() => {
+    docRev.current = p.docRev;
+  }, [p.docRev]);
 
   useEffect(() => {
     const el = box.current;
     if (!el) return;
-    const io = new IntersectionObserver(([e]) => setNear(e.isIntersecting), { rootMargin: "100% 0px" });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const io = new IntersectionObserver(
+      ([e]) => {
+        clearTimeout(timer);
+        if (e.isIntersecting) timer = setTimeout(() => setNear(true), NEAR_DELAY_MS);
+        else setNear(false);
+      },
+      { rootMargin: "100% 0px" },
+    );
     io.observe(el);
-    return () => io.disconnect();
+    return () => {
+      clearTimeout(timer);
+      io.disconnect();
+    };
   }, []);
 
   const size = shown?.layout ?? layoutCache.current?.layout ?? p.fallback;
@@ -61,30 +93,30 @@ export function PageView(p: Props) {
   useEffect(() => {
     if (!near) return;
     if (shown && shown.version >= p.version && shown.displayWidth === displayWidth) return;
-    let cancelled = false;
+    const ctrl = new AbortController();
     (async () => {
       try {
         let cached = layoutCache.current;
         if (!cached || cached.version < p.version) {
-          cached = { version: p.version, layout: await getLayout(p.docId, p.index) };
+          const fresh = await getLayout(p.docId, p.index, ctrl.signal);
+          if (ctrl.signal.aborted) return;
+          cached = { version: p.version, layout: fresh };
           layoutCache.current = cached;
         }
         const layout = cached.layout;
         const width = Math.round(layout.width * p.pxPerPt);
         const scale = imageScale(layout.width, width, window.devicePixelRatio || 1);
         const src = pageImageUrl(p.docId, p.index, scale, docRev.current);
-        await preload(src);
-        if (!cancelled) {
+        await preload(src, ctrl.signal);
+        if (!ctrl.signal.aborted) {
           setFailed(false);
           setShown({ layout, src, version: p.version, displayWidth: width });
         }
       } catch {
-        if (!cancelled) setFailed(true);
+        if (!ctrl.signal.aborted) setFailed(true);
       }
     })();
-    return () => {
-      cancelled = true;
-    };
+    return () => ctrl.abort();
     // shown нарочно не в зависимостях: его смена — результат этого же эффекта
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [near, p.version, displayWidth, p.docId, p.index, p.pxPerPt, attempt]);
@@ -116,6 +148,7 @@ export function PageView(p: Props) {
           displayWidth={displayWidth}
           disabled={p.disabled}
           onEdit={(span, text) => p.onEdit(p.index, span, text)}
+          onDirty={p.onDirty}
         />
       )}
       {banner && shown && (

@@ -131,8 +131,8 @@ export async function deleteDocument(id: string): Promise<void> {
   await request(`/documents/${id}`, json("DELETE"));
 }
 
-export async function getLayout(id: string, page: number): Promise<PageLayout> {
-  return (await request(`/documents/${id}/pages/${page}/layout`)).json();
+export async function getLayout(id: string, page: number, signal?: AbortSignal): Promise<PageLayout> {
+  return (await request(`/documents/${id}/pages/${page}/layout`, { signal })).json();
 }
 
 export function pageImageUrl(id: string, page: number, scale: number, revision: number): string {

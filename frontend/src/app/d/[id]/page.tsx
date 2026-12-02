@@ -37,7 +37,12 @@ export default function EditorPage() {
   const [zoom, setZoom] = useState<Zoom>(1);
   const [conflict, setConflict] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const historyBusy = useRef(false);
+  // Одна правка или одна отмена/повтор за раз: пока поле правки изменено (или ждёт
+  // ответа) — история и скачивание недоступны; пока идёт отмена/повтор — недоступны правки.
+  const [editDirty, setEditDirty] = useState(false);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const historyBusyRef = useRef(false);
+  const locked = editDirty || historyBusy;
 
   useEffect(() => {
     let cancelled = false;
@@ -86,8 +91,9 @@ export default function EditorPage() {
 
   const step = useCallback(
     async (kind: "undo" | "redo") => {
-      if (historyBusy.current || conflict) return;
-      historyBusy.current = true;
+      if (historyBusyRef.current || conflict) return;
+      historyBusyRef.current = true;
+      setHistoryBusy(true);
       try {
         const res: HistoryState = await (kind === "undo" ? undo(id) : redo(id));
         setDocRev(res.revision);
@@ -97,7 +103,8 @@ export default function EditorPage() {
         if (e instanceof ApiError && e.code === "conflict") setConflict(true);
         else setToast(errorMessage(e));
       } finally {
-        historyBusy.current = false;
+        historyBusyRef.current = false;
+        setHistoryBusy(false);
       }
     },
     [id, conflict],
@@ -110,13 +117,14 @@ export default function EditorPage() {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
       e.preventDefault();
+      if (locked) return;
       if (e.shiftKey) {
         if (history.canRedo) step("redo");
       } else if (history.canUndo) step("undo");
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [history, step]);
+  }, [history, step, locked]);
 
   if (fatal) {
     return (
@@ -143,6 +151,8 @@ export default function EditorPage() {
         canRedo={history.canRedo && !conflict}
         zoom={zoom}
         downloadHref={downloadUrl(id)}
+        locked={locked}
+        lockHint={editDirty ? S.finishEditFirst : undefined}
         onUndo={() => step("undo")}
         onRedo={() => step("redo")}
         onZoom={setZoom}
@@ -173,8 +183,9 @@ export default function EditorPage() {
               pxPerPt={pxPerPt}
               fallback={first}
               initial={i === 0 ? first : undefined}
-              disabled={conflict}
+              disabled={conflict || locked}
               onEdit={onEdit}
+              onDirty={setEditDirty}
             />
           ))}
         </div>
