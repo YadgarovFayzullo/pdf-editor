@@ -57,7 +57,7 @@ export default function AdminPage() {
   return (
     <main className="mx-auto max-w-3xl px-4 py-8">
       <Link href="/" className="text-sm text-blue-700 hover:underline">{S.back}</Link>
-      <h1 className="mb-6 mt-2 text-2xl font-semibold">{S.adminTitle}</h1>
+      <h1 className="mb-6 mt-2 text-2xl font-medium">{S.adminTitle}</h1>
       <div className="mb-4 flex items-center gap-3">
         <select
           value={role}

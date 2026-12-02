@@ -108,7 +108,7 @@ export default function HomePage() {
       }}
     >
       <header className="mb-6 flex items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold">{S.docsTitle}</h1>
+        <h1 className="text-2xl font-medium">{S.docsTitle}</h1>
         <div className="flex items-center gap-4 text-sm">
           {user?.role === "admin" && (
             <Link href="/admin" className="text-blue-700 hover:underline">

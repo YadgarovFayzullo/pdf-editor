@@ -38,7 +38,7 @@ export default function InvitePage({ params }: { params: Promise<{ token: string
   }
   return (
     <main className="mx-auto mt-24 w-full max-w-sm px-4">
-      <h1 className="mb-6 text-2xl font-semibold">{S.inviteTitle}</h1>
+      <h1 className="mb-6 text-2xl font-medium">{S.inviteTitle}</h1>
       <form onSubmit={submit} className="space-y-4">
         <input
           type="email"
