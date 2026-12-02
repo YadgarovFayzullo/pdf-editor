@@ -3,6 +3,8 @@ from pathlib import Path
 
 import pymupdf
 
+from app.pdf.types import EditError
+
 log = logging.getLogger(__name__)
 
 _SERIF, _MONO, _BOLD, _ITALIC = 4, 8, 16, 2
@@ -95,4 +97,7 @@ def resolve_font(
         font = _usable(page, span_font, text)
         if font is not None:
             return font, False
-    return reg.fallback(flags)[1], True
+    font = reg.fallback(flags)[1]
+    if not reg.covers(font, text):
+        raise EditError("unsupported_chars")  # иначе в PDF ушли бы пустые квадраты
+    return font, True

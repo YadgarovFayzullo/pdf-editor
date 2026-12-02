@@ -73,3 +73,15 @@ def test_force_fallback(reg):
         page, span_font_of(page, "от 01.03.2026"), "от 02.03.2026", 4, reg, force_fallback=True
     )
     assert replaced
+
+
+def test_fallback_without_glyphs_raises_unsupported_chars(reg):
+    import pytest
+
+    from app.pdf.types import EditError
+
+    page = open_pdf(contract_pdf())[0]
+    for text in ("от 02.03 😀", "合同"):
+        with pytest.raises(EditError) as ei:
+            resolve_font(page, span_font_of(page, "от 01.03.2026"), text, 4, reg)
+        assert ei.value.code == "unsupported_chars"

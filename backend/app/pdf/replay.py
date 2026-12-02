@@ -11,6 +11,7 @@ from app.pdf.inspect import open_pdf
 from app.pdf.types import EditResult, SpanEdit
 
 CHECKPOINT_EVERY = 20
+KEEP_CHECKPOINTS = 2  # каждый — полная копия PDF в памяти воркера
 # backend/app/pdf/replay.py -> backend/fonts (не зависит от CWD)
 FONTS_DIR = Path(__file__).resolve().parents[2] / "fonts"
 
@@ -47,6 +48,8 @@ class WorkingDocs:
         n = len(entry.applied)
         if n % CHECKPOINT_EVERY == 0:
             entry.checkpoints[n] = entry.doc.tobytes()
+            for old in sorted(entry.checkpoints)[:-KEEP_CHECKPOINTS]:
+                del entry.checkpoints[old]
             entry.chain = list(entry.applied)
         return res
 

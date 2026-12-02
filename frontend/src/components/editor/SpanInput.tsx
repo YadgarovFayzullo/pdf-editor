@@ -77,7 +77,7 @@ export function SpanInput({ span, rect, fontSize, onSubmit, onCancel, onDirty, s
       <input
         ref={ref}
         value={value}
-        readOnly={busy}
+        readOnly={busy || submitDisabled}
         aria-busy={busy}
         aria-invalid={!!error}
         aria-label={S.editHint}

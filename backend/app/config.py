@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     pdf_workers: int = 2  # 0 = run in-process (tests)
     pdf_task_timeout_seconds: float = 90
     work_dir: Path = Path("./data/work")
+    work_dir_max_mb: int = 2048  # копии сверх лимита вытесняются (LRU), скачиваются заново
     cookie_secure: bool = True
     public_base_url: str = "http://localhost:3000"
 

@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from starlette.datastructures import UploadFile
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -20,6 +20,7 @@ from app.models import Document, Operation, Organization, User
 from app.pdf.tasks import task_apply, task_export, task_inspect, task_layout, task_render
 from app.pdf.types import EditError, PdfError, SpanEdit, SpanInfo
 from app.storage import Storage, get_storage
+from app.workdir import ensure_local
 from app.workers import PdfWorkers
 
 router = APIRouter(prefix="/documents", tags=["documents"])
@@ -65,13 +66,26 @@ def active_ops(db: Session, doc: Document) -> list[tuple[int, dict]]:
 
 
 def local_original(doc: "Document | DocSnap", storage: Storage, settings: Settings) -> Path:
-    path = Path(settings.work_dir) / f"{doc.id}.pdf"
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
-        tmp.write_bytes(storage.get(doc.original_key))
-        os.replace(tmp, path)
-    return path
+    """Синхронная. Оригинала нет (документ удалили параллельным запросом) — 404."""
+    try:
+        return ensure_local(
+            doc.id, doc.original_key, storage, settings.work_dir, settings.work_dir_max_mb * 1024 * 1024
+        )
+    except FileNotFoundError:
+        raise HTTPException(404, "document not found")
+
+
+async def run_on_doc(doc: "DocSnap", storage: Storage, settings: Settings, workers: PdfWorkers, fn, *args):
+    """fn(doc_id, path, ops, *args) в воркере документа. Локальную копию могли
+    вытеснить или удалить между выдачей пути и чтением в воркере — тогда она
+    скачивается заново и задача повторяется один раз."""
+    for attempt in range(2):
+        path = await asyncio.to_thread(local_original, doc, storage, settings)
+        try:
+            return await workers.run(doc.id, fn, doc.id, str(path), doc.ops, *args)
+        except FileNotFoundError:
+            if attempt:
+                raise HTTPException(404, "document not found")
 
 
 @dataclass(frozen=True)
@@ -288,8 +302,7 @@ async def page_layout_json(
 ) -> dict:
     doc = await asyncio.to_thread(load_snapshot, doc_id, user, db)
     _check_page(doc, n)
-    path = await asyncio.to_thread(local_original, doc, storage, settings)
-    return await workers.run(doc.id, task_layout, doc.id, str(path), doc.ops, n)
+    return await run_on_doc(doc, storage, settings, workers, task_layout, n)
 
 
 @router.get("/{doc_id}/pages/{n}/image")
@@ -308,8 +321,7 @@ async def page_image(
     _check_page(doc, n)
     if not 0.1 <= scale <= 4:
         raise HTTPException(422, "scale must be within 0.1..4")
-    path = await asyncio.to_thread(local_original, doc, storage, settings)
-    data = await workers.run(doc.id, task_render, doc.id, str(path), doc.ops, n, scale)
+    data = await run_on_doc(doc, storage, settings, workers, task_render, n, scale)
     cache = "private, max-age=86400" if v == doc.revision else "no-store"
     return Response(data, media_type="image/webp", headers={"Cache-Control": cache})
 
@@ -338,6 +350,14 @@ class EditIn(BaseModel):
     span: SpanIn
     new_text: str = Field(max_length=1000)
     revision: int  # ревизия, по раскладке которой клиент выбрал фрагмент
+
+
+    @field_validator("new_text")
+    @classmethod
+    def _no_control_chars(cls, v: str) -> str:
+        if any(ord(c) < 0x20 for c in v):
+            raise ValueError("control characters are not allowed")
+        return v
 
 
 class HistoryIn(BaseModel):
@@ -399,10 +419,9 @@ async def create_edit(
     doc = await asyncio.to_thread(load_snapshot, doc_id, user, db)
     _check_revision(doc, body.revision)
     _check_page(doc, body.page)
-    path = await asyncio.to_thread(local_original, doc, storage, settings)
     edit = SpanEdit.from_span(body.page, SpanInfo(**body.span.model_dump()), body.new_text)
     try:
-        res = await workers.run(doc.id, task_apply, doc.id, str(path), doc.ops, edit.to_dict())
+        res = await run_on_doc(doc, storage, settings, workers, task_apply, edit.to_dict())
     except EditError as e:
         raise HTTPException(422, {"code": e.code})
     revision = await asyncio.to_thread(_commit_edit, db, doc, edit.to_dict())
@@ -471,6 +490,5 @@ async def download(
     workers: PdfWorkers = Depends(get_pdf_workers),
 ) -> Response:
     doc = await asyncio.to_thread(load_snapshot, doc_id, user, db)
-    path = await asyncio.to_thread(local_original, doc, storage, settings)
-    data = await workers.run(doc.id, task_export, doc.id, str(path), doc.ops)
+    data = await run_on_doc(doc, storage, settings, workers, task_export)
     return Response(data, media_type="application/pdf", headers=_download_headers(doc.filename))

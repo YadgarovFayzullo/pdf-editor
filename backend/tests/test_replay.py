@@ -108,3 +108,12 @@ def test_apply_success_advances_cache(pdf_path):
     w = tasks._docs
     doc = w._entries["ok"].doc
     assert w.get("ok", pdf_path, ops[:2]) is doc
+
+
+def test_only_latest_two_checkpoints_kept(pdf_path, monkeypatch):
+    monkeypatch.setattr("app.pdf.replay.CHECKPOINT_EVERY", 2)
+    ops = [(i, _op("Toshkent", "Samarqand" if i % 2 else "Toshkent")) for i in range(1, 10)]
+    w = WorkingDocs()
+    w.get("d", pdf_path, ops)
+    assert sorted(w._entries["d"].checkpoints) == [6, 8]
+    assert texts(w.get("d", pdf_path, ops[:7])) == texts(WorkingDocs().get("d", pdf_path, ops[:7]))

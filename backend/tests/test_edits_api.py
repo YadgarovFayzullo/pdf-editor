@@ -268,3 +268,40 @@ def test_edit_and_undo_require_revision(user_client, doc_id):
     r = user_client.post(f"/documents/{doc_id}/edits", json={"page": 0, "span": span, "new_text": "x"})
     assert r.status_code == 422
     assert user_client.post(f"/documents/{doc_id}/undo").status_code == 422
+
+
+@pytest.mark.parametrize("bad", ["a\x00b", "line\nbreak", "tab\there", "\x1f"])
+def test_new_text_control_chars_422(user_client, doc_id, bad):
+    span = span_by_text(user_client, doc_id, 0, "от 01.03.2026")
+    assert edit(user_client, doc_id, span, bad).status_code == 422
+    assert rev(user_client, doc_id) == 0
+
+
+def test_unsupported_chars_422(user_client, doc_id):
+    span = span_by_text(user_client, doc_id, 0, "от 01.03.2026")
+    r = edit(user_client, doc_id, span, "от 😀")
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "unsupported_chars"
+
+
+def test_original_gone_after_concurrent_delete_is_404(user_client, doc_id, storage, settings):
+    storage.delete(f"docs/{doc_id}/original.pdf")
+    (settings.work_dir / f"{doc_id}.pdf").unlink(missing_ok=True)
+    assert user_client.get(f"/documents/{doc_id}/pages/0/layout").status_code == 404
+    assert user_client.get(f"/documents/{doc_id}/download").status_code == 404
+
+
+def test_work_copy_evicted_under_worker_is_refetched(user_client, doc_id, monkeypatch):
+    from app.api import documents as mod
+
+    real = mod.task_layout
+    calls = []
+
+    def evicted_once(*a):
+        calls.append(1)
+        if len(calls) == 1:
+            raise FileNotFoundError("evicted")
+        return real(*a)
+
+    monkeypatch.setattr(mod, "task_layout", evicted_once)
+    assert user_client.get(f"/documents/{doc_id}/pages/0/layout").status_code == 200
+    assert len(calls) == 2
