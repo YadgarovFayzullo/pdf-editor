@@ -111,3 +111,59 @@ def test_web_process_does_not_import_pymupdf():
     code = "import app.main, sys; assert 'pymupdf' not in sys.modules, 'pymupdf imported'"
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+def test_chunked_upload_aborted_without_full_read(user_client, app, org, db):
+    """Прямой ASGI-вызов: TestClient сам вычитывает тело до приложения, а тут видно,
+    сколько кусков приложение реально запросило."""
+    import asyncio
+
+    org.max_file_mb = 1
+    db.commit()
+    cookie = "; ".join(f"{k}={v}" for k, v in user_client.cookies.items())
+    pulled = []
+    sent = {}
+
+    async def run():
+        chunks = [
+            b'--b\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\n'
+            b"Content-Type: application/pdf\r\n\r\n"
+        ] + [b"x" * (1024 * 1024)] * 200  # 200 МБ, если дочитать до конца
+
+        async def receive():
+            if len(pulled) < len(chunks):
+                pulled.append(1)
+                return {"type": "http.request", "body": chunks[len(pulled) - 1], "more_body": True}
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                sent["status"] = message["status"]
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "path": "/documents",
+            "raw_path": b"/documents",
+            "query_string": b"",
+            "root_path": "",
+            "scheme": "http",
+            "server": ("test", 80),
+            "headers": [
+                (b"content-type", b"multipart/form-data; boundary=b"),
+                (b"cookie", cookie.encode()),
+            ],
+            "app": app,
+        }
+        await app(scope, receive, send)
+
+    asyncio.run(run())
+    assert sent["status"] == 413
+    assert len(pulled) < 10
+
+
+def test_upload_openapi_declares_multipart(app):
+    schema = app.openapi()["paths"]["/documents"]["post"]["requestBody"]
+    assert "multipart/form-data" in schema["content"]

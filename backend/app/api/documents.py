@@ -77,7 +77,44 @@ async def _read_limited(file: UploadFile, limit: int) -> bytes:
     return bytes(buf)
 
 
-@router.post("", status_code=201)
+UPLOAD_OPENAPI = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "multipart/form-data": {
+                "schema": {
+                    "type": "object",
+                    "required": ["file"],
+                    "properties": {
+                        "file": {"type": "string", "format": "binary"},
+                        "password": {"type": "string"},
+                    },
+                }
+            }
+        },
+    }
+}
+
+
+def _cap_request_body(request: Request, limit: int) -> None:
+    """Считает байты тела по мере поступления и обрывает 413 на превышении:
+    без этого request.form() спулит всё тело на диск (а при chunked нет и Content-Length)."""
+    original = request._receive
+    total = 0
+
+    async def counting():
+        nonlocal total
+        message = await original()
+        if message["type"] == "http.request":
+            total += len(message.get("body", b""))
+            if total > limit:
+                raise HTTPException(413, {"code": "too_large"})
+        return message
+
+    request._receive = counting
+
+
+@router.post("", status_code=201, openapi_extra=UPLOAD_OPENAPI)
 async def upload(
     request: Request,
     user: User = Depends(current_user),
@@ -96,6 +133,7 @@ async def upload(
         declared = 0
     if declared > limit + MULTIPART_OVERHEAD:
         raise HTTPException(413, {"code": "too_large"})
+    _cap_request_body(request, limit + MULTIPART_OVERHEAD)
     form = await request.form()
     file = form.get("file")
     if not isinstance(file, UploadFile):
@@ -171,7 +209,7 @@ def get_document(
 
 
 @router.delete("/{doc_id}", status_code=204)
-async def delete_document(
+def delete_document(
     doc_id: str,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
@@ -183,8 +221,8 @@ async def delete_document(
     db.execute(delete(Operation).where(Operation.document_id == doc.id))
     db.delete(doc)
     db.commit()
-    await asyncio.to_thread(storage.delete, key)
-    await asyncio.to_thread((Path(settings.work_dir) / f"{doc_id}.pdf").unlink, missing_ok=True)
+    storage.delete(key)  # sync-хендлер идёт в threadpool: блокирующий I/O не на event loop
+    (Path(settings.work_dir) / f"{doc_id}.pdf").unlink(missing_ok=True)
     return Response(status_code=204)
 
 
