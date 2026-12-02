@@ -19,7 +19,10 @@ type Props = {
   /** Размер до загрузки своего layout (из первой страницы) — чтобы не было скачков. */
   fallback: { width: number; height: number };
   initial?: PageLayout;
+  /** Фрагменты не кликаются (идёт другая правка, отмена/повтор, конфликт). */
   disabled: boolean;
+  /** Открытое поле не отправляет правку (идёт отмена/повтор, конфликт). */
+  submitDisabled: boolean;
   onEdit: (page: number, span: SpanInfo, text: string) => Promise<string | null>;
   onDirty: (dirty: boolean) => void;
 };
@@ -147,6 +150,7 @@ export function PageView(p: Props) {
           layout={shown.layout}
           displayWidth={displayWidth}
           disabled={p.disabled}
+          submitDisabled={p.submitDisabled}
           onEdit={(span, text) => p.onEdit(p.index, span, text)}
           onDirty={p.onDirty}
         />

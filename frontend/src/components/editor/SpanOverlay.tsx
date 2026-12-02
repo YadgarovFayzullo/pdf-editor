@@ -10,11 +10,12 @@ type Props = {
   layout: PageLayout;
   displayWidth: number;
   disabled: boolean;
+  submitDisabled: boolean;
   onEdit: (span: SpanInfo, text: string) => Promise<string | null>;
   onDirty: (dirty: boolean) => void;
 };
 
-export function SpanOverlay({ layout, displayWidth, disabled, onEdit, onDirty }: Props) {
+export function SpanOverlay({ layout, displayWidth, disabled, submitDisabled, onEdit, onDirty }: Props) {
   const [editing, setEditing] = useState<SpanInfo | null>(null);
   const editable = layout.spans.filter((s) => s.horizontal && s.text.trim() !== "");
 
@@ -48,6 +49,7 @@ export function SpanOverlay({ layout, displayWidth, disabled, onEdit, onDirty }:
           fontSize={displayFontSize(editing.size, layout.width, displayWidth)}
           onCancel={() => setEditing(null)}
           onDirty={onDirty}
+          submitDisabled={submitDisabled}
           // При успехе поле остаётся (заблокированным), пока страница не сменится
           // новой картинкой: владелец пересоздаёт оверлей вместе с ней — без мигания старого текста.
           onSubmit={(text) => onEdit(editing, text)}

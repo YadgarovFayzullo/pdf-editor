@@ -58,9 +58,14 @@ export function Toolbar(p: Props) {
             <button
               key={z}
               onClick={() => p.onZoom(z)}
+              // Смена масштаба пересоздаёт оверлей страницы — открытое поле с текстом пропало бы
+              disabled={p.locked}
+              title={p.locked ? p.lockHint : undefined}
               aria-pressed={p.zoom === z}
-              className={`h-7 rounded px-2 text-xs tabular-nums ${
-                p.zoom === z ? "bg-white text-gray-900 shadow-sm" : "text-gray-500 hover:text-gray-900"
+              className={`h-7 rounded px-2 text-xs tabular-nums disabled:cursor-default ${
+                p.zoom === z
+                  ? "bg-white text-gray-900 shadow-sm disabled:text-gray-400"
+                  : "text-gray-500 hover:text-gray-900 disabled:text-gray-300 disabled:hover:text-gray-300"
               }`}
             >
               {z * 100}%

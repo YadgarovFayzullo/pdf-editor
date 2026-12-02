@@ -14,6 +14,8 @@ type Props = {
   onCancel: () => void;
   /** Есть несохранённый текст или идёт запрос — панель инструментов ждёт. */
   onDirty: (dirty: boolean) => void;
+  /** Enter не отправляет (идёт отмена/повтор или конфликт); текст остаётся в поле. */
+  submitDisabled?: boolean;
 };
 
 // Флаги шрифта PyMuPDF: 2 — курсив, 4 — с засечками, 16 — жирный.
@@ -33,7 +35,7 @@ function fontStyle(span: SpanInfo) {
 
 const PAD_X = 3; // поле чуть шире фрагмента, текст остаётся на своём месте
 
-export function SpanInput({ span, rect, fontSize, onSubmit, onCancel, onDirty }: Props) {
+export function SpanInput({ span, rect, fontSize, onSubmit, onCancel, onDirty, submitDisabled }: Props) {
   const initial = span.readable ? span.text : "";
   const [value, setValue] = useState(initial);
   const [busy, setBusy] = useState(false);
@@ -57,7 +59,7 @@ export function SpanInput({ span, rect, fontSize, onSubmit, onCancel, onDirty }:
   }, []);
 
   async function submit() {
-    if (busy) return;
+    if (busy || submitDisabled) return;
     if (!changed) return onCancel();
     setBusy(true);
     setError(null);

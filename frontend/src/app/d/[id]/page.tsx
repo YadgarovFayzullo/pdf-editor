@@ -184,6 +184,7 @@ export default function EditorPage() {
               fallback={first}
               initial={i === 0 ? first : undefined}
               disabled={conflict || locked}
+              submitDisabled={conflict || historyBusy}
               onEdit={onEdit}
               onDirty={setEditDirty}
             />
