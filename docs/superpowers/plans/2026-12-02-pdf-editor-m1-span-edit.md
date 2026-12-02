@@ -238,8 +238,8 @@ def test_base14_cyrillic_falls_back(reg):  # 'helv' без встраивани�
 ### Task 4: Точечная правка (`apply_span_edit`)
 
 **Files:**
-- Create: `backend/app/pdf/edit.py`
-- Test: `backend/tests/test_edit.py`
+- Create: `backend/app/pdf/edit.py`, `backend/app/pdf/samefont.py`
+- Test: `backend/tests/test_edit.py`, `backend/tests/test_samefont.py`
 
 **Interfaces:**
 - Consumes: `page_layout`, `resolve_font`, `FontRegistry`.
@@ -296,10 +296,11 @@ def test_empty_text_deletes_span(): # new_text="" → текста фрагме�
 - [ ] **Step 2: Run** `pytest tests/test_edit.py -v` — Expected: FAIL.
 - [ ] **Step 3: Implement** по шагам (порядок важен — проверки до любых изменений документа):
   1. страница не `text` → `not_text_page`; фрагмент не горизонтальный → `rotated`;
-  2. `resolve_font(..., force_fallback=not edit.readable)`;
-  3. `width = font.text_length(new_text, fontsize=size)`; `available = (x0 ближайшего фрагмента справа на той же строке − 1pt) − bbox.x0`, если справа никого — до `page.rect.x1 − 18pt`; `scale = 1` если влезает, `available/width` если ≥ 0.85, иначе `no_room`;
-  4. `page.add_redact_annot(rect, fill=False)`, где `rect` = bbox, ужатый на 0.5pt по горизонтали и 15 % высоты по вертикали; `page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)`;
-  5. `fitz.TextWriter(page.rect, color=rgb(color))` → `append(origin, new_text, font=font, fontsize=size)` → `write_text(page, morph=(origin, fitz.Matrix(scale, 1)))`.
+  2. **Путь «тот же шрифт» (`pdf/samefont.py`)** — урезанные встроенные шрифты почти никогда не имеют unicode-cmap, и `pymupdf.Font` из них рисовать не может (MuPDF молча подставит свой Noto Serif). Поэтому сначала `plan_same_font(page, span_font: str, text: str) -> SameFontPlan | None`: найти ресурс шрифта страницы (`page.get_fonts(full=True)` → имя ресурса `/Fx` и xref), разобрать его `/ToUnicode` CMap (bfchar + bfrange) в обратную карту unicode → код (2 байта для Type0/Identity-H, 1 байт для простых шрифтов), ширины кодов взять из `/W` (Type0) или `/Widths`+`/FirstChar` (простой). Если каждый символ нового текста есть в карте (и `edit.readable`) — план = список кодов + ширина строки. `write_same_font(page, plan, origin, size, color, scale)` дописывает в контент страницы `q BT /Fx size Tf <scale*100> Tz r g b rg x y' Td <hex> Tj ET Q` (y в системе PDF — с учётом высоты страницы и `page.transformation_matrix`; ресурс шрифта в `/Resources` страницы уже есть — если шрифт пришёл из Form XObject, план не строится → None). Тесты: `test_same_font_reuses_embedded_subset` — правка «от 01.03.2026» → «от 03.01.2026» в `contract_pdf()` (все цифры есть в подмножестве): `res.font_replaced is False`, в сохранённом PDF не появилось нового шрифта (`len(page.get_fonts())` не вырос), `get_text()` содержит «от 03.01.2026»; `test_same_font_missing_char_falls_back` — текст с `ў` → путь не используется, `font_replaced=True`.
+  3. если плана нет — `resolve_font(..., force_fallback=not edit.readable)` (честный: подмножество без cmap → запасной шрифт, `replaced=True`);
+  4. `width` = ширина из плана «тот же шрифт» или `font.text_length(new_text, fontsize=size)`; `available = (x0 ближайшего фрагмента справа на той же строке − 1pt) − bbox.x0`, если справа никого — до `page.rect.x1 − 18pt`; `scale = 1` если влезает, `available/width` если ≥ 0.85, иначе `no_room`;
+  5. `page.add_redact_annot(rect, fill=False)`, где `rect` = bbox, ужатый на 0.5pt по горизонтали и 15 % высоты по вертикали; `page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)`;
+  6. по плану — `write_same_font(...)`; иначе `fitz.TextWriter(page.rect, color=rgb(color))` → `append(origin, new_text, font=font, fontsize=size)` → `write_text(page, morph=(origin, fitz.Matrix(scale, 1)))`.
 - [ ] **Step 4: Run** — Expected: PASS. Если `test_neighbor_span_untouched` падает — подбирать ужатие rect, а не ослаблять тест.
 - [ ] **Step 5: Commit** `git commit -m "feat(pdf): точечная правка фрагмента"`
 
