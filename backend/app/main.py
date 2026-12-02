@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 
 from app.api import auth as auth_api
+from app.api import documents as documents_api
 from app.api import invites as invites_api
 from app.config import DEFAULT_SECRET_KEY, Settings, get_settings
 from app.storage import Storage, get_storage  # noqa: F401  (get_storage — зависимость, переопределяется в тестах)
@@ -33,4 +34,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.include_router(auth_api.router)
     app.include_router(invites_api.router)
+    app.include_router(documents_api.router)
     return app
