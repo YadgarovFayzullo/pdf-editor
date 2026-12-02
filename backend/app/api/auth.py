@@ -1,0 +1,54 @@
+from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.auth import (
+    SESSION_COOKIE,
+    current_user,
+    get_app_settings,
+    set_session_cookie,
+    verify_password,
+)
+from app.config import Settings
+from app.db import get_db
+from app.models import Organization, User
+
+router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+class LoginIn(BaseModel):
+    email: str
+    password: str
+
+
+@router.post("/login", status_code=204)
+def login(
+    body: LoginIn,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> Response:
+    user = db.scalar(select(User).where(User.email == body.email.strip().lower()))
+    if user is None or not verify_password(body.password, user.password_hash):
+        raise HTTPException(401, "invalid credentials")
+    response = Response(status_code=204)
+    set_session_cookie(response, user.id, settings)
+    return response
+
+
+@router.post("/logout", status_code=204)
+def logout() -> Response:
+    response = Response(status_code=204)
+    response.delete_cookie(SESSION_COOKIE)
+    return response
+
+
+@router.get("/me")
+def me(user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    org = db.get(Organization, user.org_id)
+    return {
+        "id": user.id,
+        "email": user.email,
+        "role": user.role,
+        "org": {"name": org.name, "max_file_mb": org.max_file_mb, "max_pages": org.max_pages},
+    }
