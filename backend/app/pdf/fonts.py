@@ -1,6 +1,9 @@
+import logging
 from pathlib import Path
 
 import pymupdf
+
+log = logging.getLogger(__name__)
 
 _SERIF, _MONO, _BOLD, _ITALIC = 4, 8, 16, 2
 
@@ -30,14 +33,8 @@ class FontRegistry:
         return all(c.isspace() or font.has_glyph(ord(c)) for c in text)
 
 
-def _used_chars(page: pymupdf.Page, span_font: str) -> set[str]:
-    chars: set[str] = set()
-    for block in page.get_text("dict")["blocks"]:
-        for line in block.get("lines", []):
-            for span in line["spans"]:
-                if span["font"] == span_font:
-                    chars.update(span["text"])
-    return chars
+def _norm(name: str) -> str:
+    return "".join(c for c in name.lower() if c.isalnum())
 
 
 def _winansi(text: str) -> bool:
@@ -51,15 +48,16 @@ def _winansi(text: str) -> bool:
 def _usable(page: pymupdf.Page, span_font: str, text: str) -> pymupdf.Font | None:
     """Шрифт спана, если им можно набрать text; иначе None.
 
-    Встроенный subset не имеет unicode-cmap (has_glyph всегда False), поэтому
-    покрытие считаем по символам, которые этим шрифтом уже напечатаны на странице.
+    Встроенный шрифт берём, только если у него есть настоящий unicode-cmap
+    (has_glyph по каждому символу). У subset-шрифта cmap нет: TextWriter молча
+    подставил бы встроенный Noto Serif, поэтому такой шрифт не годится.
     Base14 без встраивания ограничен кодировкой WinAnsi, хотя Font("helv")
     в PyMuPDF и содержит кириллицу.
     """
     doc = page.parent
     for entry in page.get_fonts(full=True):
         xref, ext, ftype, basefont = entry[0], entry[1], entry[2], entry[3]
-        if basefont.split("+", 1)[-1] != span_font:
+        if _norm(basefont.split("+", 1)[-1]) != _norm(span_font):
             continue
         if ftype == "Type3":
             return None
@@ -71,9 +69,9 @@ def _usable(page: pymupdf.Page, span_font: str, text: str) -> pymupdf.Font | Non
                 return None
             font = pymupdf.Font(fontbuffer=buf)
         except Exception:
+            log.debug("cannot load embedded font %s", span_font, exc_info=True)
             return None
-        used = _used_chars(page, span_font)
-        if all(c.isspace() or c in used or font.has_glyph(ord(c)) for c in text):
+        if FontRegistry.covers(font, text):
             return font
         return None
     if not _winansi(text):
@@ -81,6 +79,7 @@ def _usable(page: pymupdf.Page, span_font: str, text: str) -> pymupdf.Font | Non
     try:
         return pymupdf.Font(span_font)
     except Exception:
+        log.debug("cannot load base14 font %s", span_font, exc_info=True)
         return None
 
 
