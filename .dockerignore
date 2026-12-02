@@ -1,0 +1,12 @@
+.git
+.superpowers
+**/node_modules
+**/.next
+**/__pycache__
+backend/.venv
+backend/data
+backend/dev-data
+backend/*.db
+frontend/test-results
+frontend/e2e
+docs

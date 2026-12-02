@@ -64,7 +64,7 @@ def active_ops(db: Session, doc: Document) -> list[tuple[int, dict]]:
     return [(seq, payload) for seq, payload in rows]
 
 
-def local_original(doc: Document | DocSnap, storage: Storage, settings: Settings) -> Path:
+def local_original(doc: "Document | DocSnap", storage: Storage, settings: Settings) -> Path:
     path = Path(settings.work_dir) / f"{doc.id}.pdf"
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
