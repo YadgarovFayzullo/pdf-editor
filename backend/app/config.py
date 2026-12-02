@@ -21,7 +21,6 @@ class Settings(BaseSettings):
     r2_secret_key: str | None = None
     pdf_workers: int = 2  # 0 = run in-process (tests)
     work_dir: Path = Path("./data/work")
-    doc_ttl_hours: int = 24
     cookie_secure: bool = True
     public_base_url: str = "http://localhost:3000"
 

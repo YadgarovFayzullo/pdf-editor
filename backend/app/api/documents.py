@@ -2,7 +2,7 @@ import asyncio
 import os
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -27,6 +27,7 @@ router = APIRouter(prefix="/documents", tags=["documents"])
 CHUNK = 1024 * 1024
 MULTIPART_OVERHEAD = 64 * 1024  # границы/заголовки/поле password поверх самого файла
 MAX_FILENAME = 200
+OPENED_WRITE_INTERVAL = timedelta(minutes=5)
 
 
 def get_pdf_workers(request: Request) -> PdfWorkers:
@@ -43,8 +44,14 @@ def get_owned_document(doc_id: str, user: User, db: Session) -> Document:
     doc = db.get(Document, doc_id)
     if doc is None or doc.owner_id != user.id:
         raise HTTPException(404, "document not found")
-    doc.last_opened_at = datetime.now(timezone.utc)
-    db.commit()
+    now = datetime.now(timezone.utc)
+    last = doc.last_opened_at
+    if last.tzinfo is None:  # SQLite отдаёт naive-время (в UTC)
+        last = last.replace(tzinfo=timezone.utc)
+    # пишем не чаще раза в 5 минут: метка читается на каждый запрос, а нужна грубо
+    if now - last > OPENED_WRITE_INTERVAL:
+        doc.last_opened_at = now
+        db.commit()
     return doc
 
 
