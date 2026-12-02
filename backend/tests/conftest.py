@@ -36,3 +36,12 @@ def settings(tmp_path):
         pdf_workers=0,
         cookie_secure=False,
     )
+
+
+@pytest.fixture
+def reg():
+    from pathlib import Path
+
+    from app.pdf.fonts import FontRegistry
+
+    return FontRegistry(Path(__file__).resolve().parents[1] / "fonts")
