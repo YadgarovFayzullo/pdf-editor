@@ -11,9 +11,13 @@ export default function InvitePage({ params }: { params: Promise<{ token: string
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [rateLimited, setRateLimited] = useState(false);
 
   useEffect(() => {
-    checkInvite(token).then(setValid, () => setValid(false));
+    checkInvite(token).then(setValid, (err) => {
+      setRateLimited(err instanceof ApiError && err.status === 429);
+      setValid(false);
+    });
   }, [token]);
 
   async function submit(e: React.FormEvent) {
@@ -34,7 +38,9 @@ export default function InvitePage({ params }: { params: Promise<{ token: string
 
   if (valid === null) return <main className="mx-auto mt-24 max-w-sm px-4">{S.loading}</main>;
   if (!valid) {
-    return <main className="mx-auto mt-24 max-w-sm px-4 text-red-600">{S.inviteInvalid}</main>;
+    return <main className="mx-auto mt-24 max-w-sm px-4 text-red-600">
+        {rateLimited ? S.errors.rate_limited : S.inviteInvalid}
+      </main>;
   }
   return (
     <main className="mx-auto mt-24 w-full max-w-sm px-4">

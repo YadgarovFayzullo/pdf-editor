@@ -1,3 +1,4 @@
+import threading
 from datetime import datetime, timezone
 
 from argon2 import PasswordHasher
@@ -14,17 +15,23 @@ SESSION_COOKIE = "session"
 SESSION_MAX_AGE = 30 * 24 * 3600
 
 _hasher = PasswordHasher()
+# Каждый хеш argon2 — ~64 МБ памяти и заметное CPU: одновременно не больше 4,
+# остальные ждут (страховка поверх ограничения частоты входа).
+ARGON2_CONCURRENCY = 4
+_argon2_slots = threading.BoundedSemaphore(ARGON2_CONCURRENCY)
 
 
 def hash_password(p: str) -> str:
-    return _hasher.hash(p)
+    with _argon2_slots:
+        return _hasher.hash(p)
 
 
 def verify_password(p: str, h: str) -> bool:
-    try:
-        return _hasher.verify(h, p)
-    except (VerificationError, InvalidHashError):
-        return False
+    with _argon2_slots:
+        try:
+            return _hasher.verify(h, p)
+        except (VerificationError, InvalidHashError):
+            return False
 
 
 DUMMY_HASH = hash_password("dummy-password-for-timing")

@@ -13,6 +13,7 @@ from app.auth import as_utc, get_app_settings, hash_password, require_admin, set
 from app.config import Settings
 from app.db import get_db
 from app.models import Invite, User
+from app.ratelimit import limit_invites
 
 router = APIRouter(prefix="/invites", tags=["invites"])
 
@@ -72,12 +73,12 @@ def invite(
     return {"url": create_invite(db, admin.org_id, body.role, admin.id, settings)}
 
 
-@router.get("/{token}")
+@router.get("/{token}", dependencies=[Depends(limit_invites)])
 def check(token: str, db: Session = Depends(get_db)) -> dict:
     return {"valid": _usable(_find(db, token))}
 
 
-@router.post("/{token}/accept", status_code=204)
+@router.post("/{token}/accept", status_code=204, dependencies=[Depends(limit_invites)])
 def accept(
     token: str,
     body: AcceptIn,

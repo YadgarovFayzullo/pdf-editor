@@ -7,6 +7,7 @@ from app.api import auth as auth_api
 from app.api import documents as documents_api
 from app.api import invites as invites_api
 from app.config import DEFAULT_SECRET_KEY, Settings, get_settings
+from app.ratelimit import AuthLimits
 from app.storage import Storage, get_storage  # noqa: F401  (get_storage — зависимость, переопределяется в тестах)
 from app.workers import PdfWorkers, WorkerUnavailable
 
@@ -33,6 +34,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="pdf-editor", lifespan=lifespan)
     app.state.settings = settings
+    app.state.auth_limits = AuthLimits()
 
     @app.exception_handler(WorkerUnavailable)
     async def worker_unavailable(request: Request, exc: WorkerUnavailable) -> JSONResponse:

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { errorMessage } from "@/strings";
 import { ApiError, applyEdit, pageImageUrl, redo, undo, uploadDocument, type SpanInfo } from "@/lib/api";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -55,6 +56,12 @@ describe("api", () => {
     const err = await undo("d1", 0).catch((e) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect(err.code).toBe("conflict");
+  });
+
+  it("понятные тексты для 429 и сбоев воркера", () => {
+    expect(errorMessage(new ApiError(429, "rate_limited"))).toBe("Слишком много попыток. Попробуйте позже");
+    expect(errorMessage(new ApiError(503, "worker_failed"))).toBe("Не удалось обработать файл, попробуйте ещё раз");
+    expect(errorMessage(new ApiError(422, "unsupported_chars"))).toBe("В шрифтах нет некоторых символов из нового текста");
   });
 
   it("pageImageUrl", () => {
