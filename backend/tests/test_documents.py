@@ -91,3 +91,23 @@ def test_delete_removes_storage(user_client, storage, db, settings):
     with pytest.raises(FileNotFoundError):
         storage.get(f"docs/{doc_id}/original.pdf")
     assert user_client.get(f"/documents/{doc_id}").status_code == 404
+
+
+def test_upload_rejects_oversized_content_length_early(user_client, org, db):
+    org.max_file_mb = 1
+    db.commit()
+    r = user_client.post(
+        "/documents",
+        content=b"x",
+        headers={"content-type": "multipart/form-data; boundary=b", "content-length": str(2 * 1024 * 1024)},
+    )
+    assert r.status_code == 413 and r.json()["detail"]["code"] == "too_large"
+
+
+def test_web_process_does_not_import_pymupdf():
+    import subprocess
+    import sys
+
+    code = "import app.main, sys; assert 'pymupdf' not in sys.modules, 'pymupdf imported'"
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr

@@ -1,9 +1,11 @@
+import asyncio
 import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from starlette.datastructures import UploadFile
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
@@ -19,6 +21,7 @@ from app.workers import PdfWorkers
 router = APIRouter(prefix="/documents", tags=["documents"])
 
 CHUNK = 1024 * 1024
+MULTIPART_OVERHEAD = 64 * 1024  # границы/заголовки/поле password поверх самого файла
 MAX_FILENAME = 200
 
 
@@ -76,22 +79,37 @@ async def _read_limited(file: UploadFile, limit: int) -> bytes:
 
 @router.post("", status_code=201)
 async def upload(
-    file: UploadFile = File(...),
-    password: str | None = Form(None),
+    request: Request,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
     workers: PdfWorkers = Depends(get_pdf_workers),
 ) -> dict:
     org = db.get(Organization, user.org_id)
-    data = await _read_limited(file, org.max_file_mb * 1024 * 1024)
+    limit = org.max_file_mb * 1024 * 1024
+    # Фреймворк складывает всё multipart-тело во временный файл ещё до нашего кода и
+    # не ограничивает его размер, поэтому огромную загрузку отсекаем по Content-Length
+    # до разбора формы (потоковый предел ниже — для запросов без/с неверным заголовком).
+    try:
+        declared = int(request.headers.get("content-length", "0"))
+    except ValueError:
+        declared = 0
+    if declared > limit + MULTIPART_OVERHEAD:
+        raise HTTPException(413, {"code": "too_large"})
+    form = await request.form()
+    file = form.get("file")
+    if not isinstance(file, UploadFile):
+        raise HTTPException(422, "file is required")
+    password = form.get("password")
+    password = password if isinstance(password, str) else None
+    data = await _read_limited(file, limit)
     try:
         info = await workers.run(None, task_inspect, data, password or None, org.max_pages)
     except PdfError as e:
         raise HTTPException(422, {"code": e.code})
     doc_id = str(uuid.uuid4())
     key = f"docs/{doc_id}/original.pdf"
-    storage.put(key, info.clean_bytes)
+    await asyncio.to_thread(storage.put, key, info.clean_bytes)
     doc = Document(
         id=doc_id,
         owner_id=user.id,
@@ -105,7 +123,7 @@ async def upload(
         db.commit()
     except Exception:
         db.rollback()
-        storage.delete(key)
+        await asyncio.to_thread(storage.delete, key)
         raise
     return {
         "id": doc.id,
@@ -153,7 +171,7 @@ def get_document(
 
 
 @router.delete("/{doc_id}", status_code=204)
-def delete_document(
+async def delete_document(
     doc_id: str,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
@@ -165,8 +183,8 @@ def delete_document(
     db.execute(delete(Operation).where(Operation.document_id == doc.id))
     db.delete(doc)
     db.commit()
-    storage.delete(key)
-    (Path(settings.work_dir) / f"{doc_id}.pdf").unlink(missing_ok=True)
+    await asyncio.to_thread(storage.delete, key)
+    await asyncio.to_thread((Path(settings.work_dir) / f"{doc_id}.pdf").unlink, missing_ok=True)
     return Response(status_code=204)
 
 
@@ -182,7 +200,7 @@ async def page_layout_json(
 ) -> dict:
     doc = get_owned_document(doc_id, user, db)
     _check_page(doc, n)
-    path = local_original(doc, storage, settings)
+    path = await asyncio.to_thread(local_original, doc, storage, settings)
     ops = [p for _, p in active_ops(db, doc)]
     return await workers.run(doc.id, task_layout, doc.id, str(path), ops, n)
 
@@ -203,7 +221,7 @@ async def page_image(
     _check_page(doc, n)
     if not 0.1 <= scale <= 4:
         raise HTTPException(422, "scale must be within 0.1..4")
-    path = local_original(doc, storage, settings)
+    path = await asyncio.to_thread(local_original, doc, storage, settings)
     ops = [p for _, p in active_ops(db, doc)]
     data = await workers.run(doc.id, task_render, doc.id, str(path), ops, n, scale)
     cache = "private, max-age=86400" if v == doc.revision else "no-store"
