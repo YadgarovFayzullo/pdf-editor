@@ -11,7 +11,6 @@ export default defineConfig({
       command: "sh e2e/start-backend.sh",
       url: "http://localhost:8100/auth/me",
       // /auth/me отвечает 401 — сервер жив
-      ignoreHTTPSErrors: true,
       timeout: 60_000,
       reuseExistingServer: false,
     },

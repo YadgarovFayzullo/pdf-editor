@@ -10,3 +10,5 @@ backend/*.db
 frontend/test-results
 frontend/e2e
 docs
+**/.env*
+**/*.env

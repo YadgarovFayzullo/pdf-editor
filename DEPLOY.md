@@ -23,13 +23,14 @@ Add → GitHub repo (этот репозиторий). Settings → Build: Build
 | Переменная | Значение |
 |---|---|
 | `DATABASE_URL` | `postgresql+psycopg://${{db.PGUSER}}:${{db.PGPASSWORD}}@${{db.PGHOST}}:${{db.PGPORT}}/${{db.PGDATABASE}}` — именно со схемой `postgresql+psycopg://`, готовая `DATABASE_URL` Railway не подходит |
-| `SECRET_KEY` | длинная случайная строка (`openssl rand -hex 32`); менять нельзя без выхода всех из системы |
+| `SECRET_KEY` | **обязательна**: без неё при `COOKIE_SECURE=true` бэкенд падает на старте (crash-loop). Длинная случайная строка (`openssl rand -hex 32`); менять нельзя без выхода всех из системы |
 | `COOKIE_SECURE` | `true` (по умолчанию) |
 | `STORAGE` | `r2` |
 | `R2_ENDPOINT` | `https://<account_id>.r2.cloudflarestorage.com` |
 | `R2_BUCKET` | `pdf-editor-files` |
 | `R2_ACCESS_KEY` | Access Key ID из шага 1 |
 | `R2_SECRET_KEY` | Secret Access Key из шага 1 |
+| `PORT` | `8000` (закрепить: `web` обращается именно к этому порту) |
 | `PDF_WORKERS` | `2` |
 | `WORK_DIR` | `/data/work` (подключите Volume `/data`, иначе рабочие копии теряются при каждом перезапуске; при потере документы восстанавливаются из R2) |
 | `PUBLIC_BASE_URL` | публичный адрес `web`, например `https://pdf.example.com` |
@@ -47,7 +48,7 @@ Add → тот же репозиторий. Builder = Dockerfile, Dockerfile Pat
 
 `BACKEND_URL` вшивается при сборке: Railway передаёт переменные сервиса как build-аргументы, но `ARG BACKEND_URL` объявлен в Dockerfile, так что значение подхватится. После смены переменной нужна пересборка. Порт `PORT` Railway задаёт сам. Generate Domain (или свой домен) — только у `web`; он должен совпадать с `PUBLIC_BASE_URL` у `api`.
 
-Если внутренний адрес `api` слушает не 8000, а `PORT` от Railway, укажите там `${{api.PORT}}` или закрепите у `api` переменную `PORT=8000`.
+Бэкенд слушает и IPv4, и IPv6 (`python -m app.serve`): частная сеть Railway может быть только IPv6. Образы работают не от root; если к `api` подключён Volume (`WORK_DIR` / `LOCAL_STORAGE_DIR`), он монтируется с владельцем root — задайте у `api` переменную `RAILWAY_RUN_UID=0` или выдайте каталогу права пользователю 10001.
 
 ## 3. Первый администратор
 
@@ -65,7 +66,8 @@ python -m app.cli create-org-admin --org "<название офиса>"
 
 1. `https://<домен web>/login` открывается.
 2. Войти по приглашению, загрузить PDF, изменить фрагмент, скачать, отменить Ctrl+Z.
-3. В логах `api` нет ошибок хранилища; в бакете появились объекты.
+3. `https://<домен web>/api/auth/me` отвечает 401 (прокси `web` → `api` работает; 502 — неверный `BACKEND_URL`/порт).
+4. В логах `api` нет ошибок хранилища; в бакете появились объекты.
 
 ## 5. Лицензия PyMuPDF
 
